@@ -145,9 +145,17 @@ jobs:
           adb pull /sdcard/before-taps.xml output/snapshots/before-taps.xml >/dev/null 2>&1 || true
 
           # Dismiss Android's immersive-mode hint, then choose "УЖЕ ИГРАЛ" (left button).
-          adb shell input tap 1255 430
-          sleep 3
-          adb shell input tap 510 770
+          # The immersive-mode dialog is centered at [303,0]-[1616,625] on 1920x1080.
+          # "Got it" bounds from UIAutomator: [1371,436][1553,562].
+          adb shell input tap 1462 499
+          sleep 4
+          adb shell screencap -p /sdcard/after-dismiss.png
+          adb pull /sdcard/after-dismiss.png output/snapshots/after-dismiss.png
+          adb shell uiautomator dump /sdcard/after-dismiss.xml >/dev/null 2>&1 || true
+          adb pull /sdcard/after-dismiss.xml output/snapshots/after-dismiss.xml >/dev/null 2>&1 || true
+
+          # Tap the left-side "already played / skip tutorial" entry on the revealed game screen.
+          adb shell input tap 600 800
           sleep 20
 
           adb shell screencap -p /sdcard/after-already-played.png
