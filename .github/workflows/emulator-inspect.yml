@@ -28,7 +28,7 @@ jobs:
           sha256sum output/GrandMobile.apk | tee output/apk-sha256.txt
           stat -c 'APK bytes: %s' output/GrandMobile.apk | tee output/apk-size.txt
 
-      - name: Boot Android emulator and inspect game startup
+      - name: Boot Android emulator and attempt guest sign-in
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -48,10 +48,44 @@ jobs:
             echo "$PKG" | tee output/emulator/package-name.txt
             adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>&1 | tee output/emulator/launch.txt
             sleep 150
-            adb shell screencap -p /sdcard/grandmobile-start.png
-            adb pull /sdcard/grandmobile-start.png output/emulator/start-screen.png
-            adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
-            adb pull /sdcard/window.xml output/emulator/window.xml >/dev/null 2>&1 || true
+
+            adb shell screencap -p /sdcard/before-guest.png
+            adb pull /sdcard/before-guest.png output/emulator/before-guest.png
+            adb shell uiautomator dump /sdcard/window-before.xml >/dev/null 2>&1 || true
+            adb pull /sdcard/window-before.xml output/emulator/window-before.xml >/dev/null 2>&1 || true
+
+            # Tap only a clearly labelled guest-login control; never enter credentials.
+            python - <<'PY'
+            import re, subprocess, xml.etree.ElementTree as ET
+            src = "output/emulator/window-before.xml"
+            try:
+                root = ET.parse(src).getroot()
+            except Exception as e:
+                open("output/emulator/guest-login.txt","w").write("UI hierarchy unavailable: "+str(e))
+                raise SystemExit(0)
+            patterns = re.compile(r"^(гость|войти как гость|продолжить как гость|guest|continue as guest|play as guest)$", re.I)
+            for node in root.iter("node"):
+                label = " ".join([node.attrib.get("text",""), node.attrib.get("content-desc","")]).strip()
+                if not patterns.search(label):
+                    continue
+                bounds = node.attrib.get("bounds","")
+                m = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds)
+                if not m:
+                    continue
+                x1,y1,x2,y2 = map(int,m.groups())
+                x,y = (x1+x2)//2,(y1+y2)//2
+                subprocess.run(["adb","shell","input","tap",str(x),str(y)],check=True)
+                open("output/emulator/guest-login.txt","w").write(f"Tapped guest control '{label}' at {x},{y}.")
+                break
+            else:
+                open("output/emulator/guest-login.txt","w").write("No clearly labelled guest button found in accessibility hierarchy; no tap performed.")
+            PY
+
+            sleep 120
+            adb shell screencap -p /sdcard/after-guest.png
+            adb pull /sdcard/after-guest.png output/emulator/after-guest.png
+            adb shell uiautomator dump /sdcard/window-after.xml >/dev/null 2>&1 || true
+            adb pull /sdcard/window-after.xml output/emulator/window-after.xml >/dev/null 2>&1 || true
             adb logcat -d -v time > output/emulator/logcat.txt
             adb shell dumpsys activity activities > output/emulator/activities.txt
             adb shell dumpsys package "$PKG" > output/emulator/package-dump.txt
