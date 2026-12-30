@@ -265,6 +265,51 @@ jobs:
           fi
           grep -n -B 8 -A 30 -E 'Fatal signal|SIGILL|FATAL EXCEPTION|ndk_translation|Undefined instruction|com.grand.cr' output/logcat.txt > output/crash-summary.txt || true
 
+          # Step 2: enter as guest only when the authorization screen exposes that control.
+          python3 - <<'PY'
+          import re, xml.etree.ElementTree as ET
+          p='output/snapshots/after-already-played.xml'
+          try:
+              root=ET.parse(p).getroot()
+              for node in root.iter('node'):
+                  label=(node.attrib.get('text','')+' '+node.attrib.get('content-desc','')).replace('\\n',' ').strip().casefold()
+                  if 'войти как гость' in label and node.attrib.get('enabled')=='true':
+                      m=re.fullmatch(r'\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]',node.attrib.get('bounds',''))
+                      if m:
+                          x1,y1,x2,y2=map(int,m.groups())
+                          open('output/guest-login-button.txt','w').write(f'{(x1+x2)//2} {(y1+y2)//2}')
+                          print('Guest login button detected')
+                          break
+          except Exception as e:
+              print('Guest button detection:',e)
+          PY
+          if [[ -s output/guest-login-button.txt && "$POST_TAP_READY" -eq 1 ]]; then
+            read -r GX GY < output/guest-login-button.txt
+            adb -s emulator-5554 shell input tap "$GX" "$GY" > output/guest-login-tap.txt 2>&1 || true
+            echo "Guest login tap sent at $GX,$GY" >> output/guest-login-tap.txt
+            sleep 35
+            adb reconnect offline >/dev/null 2>&1 || true
+            GUEST_READY=0
+            for attempt in $(seq 1 25); do
+              if adb devices | awk '$1=="emulator-5554" && $2=="device" {found=1} END {exit !found}'; then GUEST_READY=1; break; fi
+              sleep 2
+            done
+            echo "GUEST_LOGIN_ADB_READY=$GUEST_READY" | tee output/guest-login-recovery.txt
+            if [[ "$GUEST_READY" -eq 1 ]]; then
+              timeout 30 adb -s emulator-5554 exec-out screencap -p > output/snapshots/after-guest-login.png 2> output/guest-screencap.err || true
+              timeout 30 adb -s emulator-5554 shell uiautomator dump /sdcard/after-guest-login.xml >/dev/null 2>&1 || true
+              timeout 30 adb -s emulator-5554 pull /sdcard/after-guest-login.xml output/snapshots/after-guest-login.xml >/dev/null 2>&1 || true
+              adb -s emulator-5554 shell dumpsys activity activities > output/activities-after-guest.txt 2>&1 || true
+              adb -s emulator-5554 shell pidof com.grand.cr > output/pid-after-guest.txt 2>&1 || true
+              adb -s emulator-5554 logcat -d -v threadtime > output/logcat-after-guest.txt 2>&1 || true
+            else
+              adb devices -l > output/adb-after-guest.txt 2>&1 || true
+              tail -n 250 output/emulator.log > output/emulator-after-guest.txt || true
+            fi
+          else
+            echo "Guest login button not found; no blind tap was sent." > output/guest-login-tap.txt
+          fi
+
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
