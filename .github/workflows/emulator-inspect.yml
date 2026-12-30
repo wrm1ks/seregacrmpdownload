@@ -12,7 +12,7 @@ permissions:
 jobs:
   emulator:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - name: Download original Grand Mobile APK
         shell: bash
@@ -28,7 +28,7 @@ jobs:
           sha256sum output/GrandMobile.apk | tee output/apk-sha256.txt
           stat -c 'APK bytes: %s' output/GrandMobile.apk | tee output/apk-size.txt
 
-      - name: Boot Android emulator and attempt guest sign-in
+      - name: Boot emulator, attempt guest sign-in and capture game resources
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -39,7 +39,7 @@ jobs:
           disable-animations: true
           script: |
             set -euxo pipefail
-            mkdir -p output/emulator
+            mkdir -p output/emulator output/game-files/external-data output/game-files/obb
             adb wait-for-device
             adb shell getprop ro.build.version.release > output/emulator/android-version.txt
             adb shell getprop ro.product.cpu.abilist > output/emulator/emulator-abis.txt
@@ -54,7 +54,7 @@ jobs:
             adb shell uiautomator dump /sdcard/window-before.xml >/dev/null 2>&1 || true
             adb pull /sdcard/window-before.xml output/emulator/window-before.xml >/dev/null 2>&1 || true
 
-            # Tap only a clearly labelled guest-login control; never enter credentials.
+            # Only tap a clearly labelled guest-login control. Never enter credentials.
             python - <<'PY'
             import re, subprocess, xml.etree.ElementTree as ET
             src = "output/emulator/window-before.xml"
@@ -68,8 +68,7 @@ jobs:
                 label = " ".join([node.attrib.get("text",""), node.attrib.get("content-desc","")]).strip()
                 if not patterns.search(label):
                     continue
-                bounds = node.attrib.get("bounds","")
-                m = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds)
+                m = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.attrib.get("bounds",""))
                 if not m:
                     continue
                 x1,y1,x2,y2 = map(int,m.groups())
@@ -78,25 +77,74 @@ jobs:
                 open("output/emulator/guest-login.txt","w").write(f"Tapped guest control '{label}' at {x},{y}.")
                 break
             else:
-                open("output/emulator/guest-login.txt","w").write("No clearly labelled guest button found in accessibility hierarchy; no tap performed.")
+                open("output/emulator/guest-login.txt","w").write("No clearly labelled guest button found; no tap performed.")
             PY
 
-            sleep 120
+            # Save post-login screen and hierarchy for the next controlled navigation step.
+            sleep 90
             adb shell screencap -p /sdcard/after-guest.png
             adb pull /sdcard/after-guest.png output/emulator/after-guest.png
             adb shell uiautomator dump /sdcard/window-after.xml >/dev/null 2>&1 || true
             adb pull /sdcard/window-after.xml output/emulator/window-after.xml >/dev/null 2>&1 || true
-            adb logcat -d -v time > output/emulator/logcat.txt
+
+            # Snapshot only app-specific shared storage and OBB (game resources).
+            # Do not copy private app data, preferences, databases, or login/session tokens.
+            cat > output/emulator/capture-storage.sh <<'SH'
+            #!/usr/bin/env bash
+            set +e
+            PKG="$1"
+            adb shell "ls -la /sdcard/Android/data/$PKG/files" 2>&1
+            adb shell "ls -la /sdcard/Android/obb/$PKG" 2>&1
+            adb pull "/sdcard/Android/data/$PKG/files/." output/game-files/external-data/ 2>&1
+            adb pull "/sdcard/Android/obb/$PKG/." output/game-files/obb/ 2>&1
+            SH
+            chmod +x output/emulator/capture-storage.sh
+
+            # Observe for up to 18 minutes; take repeated snapshots so partially
+            # downloaded files are preserved if the run later fails or times out.
+            for n in $(seq 1 36); do
+              echo "Snapshot $n at $(date -u +%FT%TZ)" | tee -a output/emulator/capture-timeline.txt
+              bash output/emulator/capture-storage.sh "$PKG" >> output/emulator/storage-pulls.txt
+              adb logcat -d -v time > output/emulator/logcat-latest.txt
+              adb shell dumpsys netstats detail > "output/emulator/netstats-$n.txt" 2>&1 || true
+              sleep 30
+            done
+
+            adb shell screencap -p /sdcard/final.png
+            adb pull /sdcard/final.png output/emulator/final.png
+            adb shell uiautomator dump /sdcard/window-final.xml >/dev/null 2>&1 || true
+            adb pull /sdcard/window-final.xml output/emulator/window-final.xml >/dev/null 2>&1 || true
+            adb logcat -d -v time > output/emulator/logcat-final.txt
             adb shell dumpsys activity activities > output/emulator/activities.txt
             adb shell dumpsys package "$PKG" > output/emulator/package-dump.txt
-            adb shell ls -la "/sdcard/Android/data/$PKG/" > output/emulator/external-data.txt 2>&1 || true
-            adb shell ls -la "/sdcard/Android/obb/$PKG/" > output/emulator/obb-data.txt 2>&1 || true
 
-      - name: Upload emulator inspection
+            # Produce deterministic inventory and hashes of captured game files.
+            python - <<'PY'
+            import hashlib, os
+            root="output/game-files"
+            with open("output/game-files-inventory.tsv","w") as out:
+                out.write("relative_path\tsize_bytes\tsha256\n")
+                for base, dirs, files in os.walk(root):
+                    dirs.sort()
+                    for name in sorted(files):
+                        path=os.path.join(base,name)
+                        h=hashlib.sha256()
+                        try:
+                            with open(path,"rb") as f:
+                                for chunk in iter(lambda:f.read(1024*1024),b""):
+                                    h.update(chunk)
+                            out.write(f"{os.path.relpath(path,root)}\t{os.path.getsize(path)}\t{h.hexdigest()}\n")
+                        except OSError as e:
+                            out.write(f"{os.path.relpath(path,root)}\tERROR\t{e}\n")
+            PY
+            du -ah output/game-files | sort -h > output/game-files-sizes.txt || true
+
+      - name: Upload APK, screenshots, logs and captured resources
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: grand-mobile-emulator-inspection
           path: output/
           if-no-files-found: warn
-          retention-days: 3
+          retention-days: 14
+          compression-level: 1
