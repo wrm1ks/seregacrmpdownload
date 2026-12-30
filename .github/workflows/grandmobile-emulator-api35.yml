@@ -75,7 +75,9 @@ jobs:
           mkdir -p output
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo "no" | avdmanager create avd -f -n grandmobile-api35 -k "system-images;android-35;google_apis;x86_64" -d pixel_2
+          echo "no" | avdmanager create avd -f -n grandmobile-api35 -k "system-images;android-35;google_apis;x86_64" -d pixel_2 -c 4G
+          echo "disk.dataPartition.size=8G" >> "$ANDROID_AVD_HOME/grandmobile-api35.avd/config.ini"
+          grep -E "^(disk.dataPartition.size|sdcard.size)=" "$ANDROID_AVD_HOME/grandmobile-api35.avd/config.ini" || true
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" | tee output/avd-location.txt
           avdmanager list avd | tee output/avd-list.txt
           test -f "$ANDROID_AVD_HOME/grandmobile-api35.ini"
