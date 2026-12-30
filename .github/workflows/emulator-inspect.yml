@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   emulator:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 55
     steps:
       - name: Download original Grand Mobile APK
@@ -33,19 +33,21 @@ jobs:
         with:
           api-level: 30
           target: google_apis
-          arch: x86_64
+          arch: arm64-v8a
           profile: pixel_2
           avd-name: grandmobile-inspector
           force-avd-creation: true
-          cores: 2
-          ram-size: 2048M
+          cores: 4
+          ram-size: 4096M
           heap-size: 512M
           emulator-boot-timeout: 900
-          disable-linux-hw-accel: auto
+          disable-linux-hw-accel: false
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           pre-emulator-launch-script: |
-            echo "=== Host virtualization diagnostics ==="
+            echo "=== ARM64 host and virtualization diagnostics ==="
+            uname -a
+            uname -m
             ls -l /dev/kvm || true
             grep -E 'vmx|svm' /proc/cpuinfo | head -2 || true
             echo "=== Installed emulator ==="
