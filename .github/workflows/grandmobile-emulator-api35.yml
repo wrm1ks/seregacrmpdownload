@@ -155,42 +155,39 @@ jobs:
           adb shell uiautomator dump /data/local/tmp/after-dismiss.xml >/dev/null 2>&1 || true
           adb pull /data/local/tmp/after-dismiss.xml output/snapshots/after-dismiss.xml >/dev/null 2>&1 || true
 
-          # Tap the left-side "already played / skip tutorial" entry on the revealed game screen.
-          adb shell input tap 600 800
-          sleep 12
-
-          adb shell screencap -p /data/local/tmp/after-already-played.png
-          adb pull /data/local/tmp/after-already-played.png output/snapshots/after-already-played.png
-          adb shell uiautomator dump /data/local/tmp/after-already-played.xml >/dev/null 2>&1 || true
-          adb pull /data/local/tmp/after-already-played.xml output/snapshots/after-already-played.xml >/dev/null 2>&1 || true
-
-          # Tap only a visible, explicitly labelled guest-login button.
-          adb shell uiautomator dump /data/local/tmp/guest-screen.xml >/dev/null 2>&1 || true
-          adb pull /data/local/tmp/guest-screen.xml output/snapshots/guest-screen.xml >/dev/null 2>&1 || true
+          # Locate the real "УЖЕ ИГРАЛ" control by its accessibility label.
+          set +e
           python3 - <<'PY'
           import re, xml.etree.ElementTree as ET
-          root=ET.parse('output/snapshots/guest-screen.xml').getroot()
+          root=ET.parse('output/snapshots/after-dismiss.xml').getroot()
           for node in root.iter('node'):
-              label=(node.attrib.get('text','')+' '+node.attrib.get('content-desc','')).lower()
-              if 'гост' in label or 'guest' in label:
-                  m=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',node.attrib.get('bounds',''))
+              label=(node.attrib.get('text','')+' '+node.attrib.get('content-desc','')).upper().replace('\\n',' ')
+              if 'УЖЕ' in label and 'ИГРАЛ' in label:
+                  m=re.fullmatch(r'\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]',node.attrib.get('bounds',''))
                   if m:
-                      a,b,c,d=map(int,m.groups())
-                      open('output/guest-button.txt','w').write(f'{(a+c)//2} {(b+d)//2}\\n')
+                      x1,y1,x2,y2=map(int,m.groups())
+                      open('output/already-played-button.txt','w').write(f'{(x1+x2)//2} {(y1+y2)//2}\\n')
+                      print('Detected button center:',(x1+x2)//2,(y1+y2)//2)
                       break
           PY
-          if [[ -s output/guest-button.txt ]]; then
-            read -r GX GY < output/guest-button.txt
-            adb shell input tap "$GX" "$GY"
-            sleep 25
+          if [[ -s output/already-played-button.txt ]]; then
+            read -r X Y < output/already-played-button.txt
+            adb shell input tap "$X" "$Y" > output/already-played-tap.txt 2>&1
           else
-            echo "Guest button not exposed; no blind tap."
+            echo "Button not found in UI hierarchy; no blind tap." > output/already-played-tap.txt
           fi
-          adb shell screencap -p /data/local/tmp/after-guest.png
-          adb pull /data/local/tmp/after-guest.png output/snapshots/after-guest.png
-          adb shell uiautomator dump /data/local/tmp/after-guest.xml >/dev/null 2>&1 || true
-          adb pull /data/local/tmp/after-guest.xml output/snapshots/after-guest.xml >/dev/null 2>&1 || true
-          adb shell df -h /data /sdcard | tee output/storage-after-tap.txt
+          sleep 12
+          adb shell screencap -p /data/local/tmp/after-already-played.png > output/screencap-result.txt 2>&1
+          adb pull /data/local/tmp/after-already-played.png output/snapshots/after-already-played.png >> output/screencap-result.txt 2>&1
+          adb shell uiautomator dump /data/local/tmp/after-already-played.xml > output/uiautomator-result.txt 2>&1
+          adb pull /data/local/tmp/after-already-played.xml output/snapshots/after-already-played.xml >> output/uiautomator-result.txt 2>&1
+          adb shell df -h /data /sdcard > output/storage-after-tap.txt 2>&1
+          adb shell pidof "$PKG" > output/final-app-pid.txt 2>&1
+          adb logcat -d -v threadtime > output/logcat.txt 2>&1
+          grep -n -B 8 -A 30 -E 'Fatal signal|SIGILL|FATAL EXCEPTION|ndk_translation|Undefined instruction' output/logcat.txt > output/crash-summary.txt || true
+          adb shell dumpsys package "$PKG" > output/package-info.txt 2>&1
+          adb shell screencap -p /data/local/tmp/final.png > output/final-screencap.txt 2>&1
+          adb pull /data/local/tmp/final.png output/final.png >> output/final-screencap.txt 2>&1
           adb shell pidof "$PKG" > output/final-app-pid.txt 2>&1 || true
           adb shell 'find /storage/emulated/0/Android/data /storage/emulated/0/Android/obb -type f 2>/dev/null' > output/game-files-list.txt || true
           adb logcat -d -v threadtime > output/logcat.txt || true
