@@ -72,7 +72,12 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p output
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | avdmanager create avd -f -n grandmobile-api30 -k "system-images;android-30;google_apis;x86_64" -d pixel_2
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" | tee output/avd-location.txt
+          avdmanager list avd | tee output/avd-list.txt
+          test -f "$ANDROID_AVD_HOME/grandmobile-api30.ini"
           nohup emulator -avd grandmobile-api30 -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -camera-back none -accel on > output/emulator.log 2>&1 &
           EMULATOR_PID=$!
