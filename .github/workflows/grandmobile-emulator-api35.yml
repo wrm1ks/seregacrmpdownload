@@ -43,12 +43,7 @@ jobs:
         run: |
           set -euxo pipefail
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "emulator" \
-            "system-images;android-35;google_apis;x86_64"
+          "$SDKMANAGER" --install             "platform-tools"             "platforms;android-35"             "build-tools;35.0.0"             "emulator"             "system-images;android-35;google_apis;x86_64"
           "$SDKMANAGER" --list_installed
           command -v emulator
           command -v adb
@@ -77,6 +72,7 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | avdmanager create avd -f -n grandmobile-api35 -k "system-images;android-35;google_apis;x86_64" -d pixel_2
           "$ANDROID_HOME/emulator/mksdcard" 4G "$ANDROID_AVD_HOME/grandmobile-api35.avd/sdcard.img"
+          sed -i '/^disk\.dataPartition\.size=/d; /^sdcard\.size=/d' "$ANDROID_AVD_HOME/grandmobile-api35.avd/config.ini"
           {
             echo "disk.dataPartition.size=8G"
             echo "sdcard.size=4G"
@@ -105,60 +101,31 @@ jobs:
               echo "::error::Emulator process exited before ADB became online."
               break
             fi
-            if (( SECONDS % 10 < 2 )); then
-              {
-                echo "===== $(date -u +%FT%TZ) ====="
-                adb devices -l || true
-                ps -p "$EMULATOR_PID" -o pid,ppid,stat,etime,cmd || true
-                tail -n 35 output/emulator.log || true
-              } | tee -a output/boot-observations.log
-            fi
             sleep 2
           done
-
           if [[ "$ONLINE" -ne 1 ]]; then
             echo "::error::Timed out waiting for an online ADB emulator device."
             adb devices -l > output/adb-devices-timeout.txt 2>&1 || true
-            ps auxww | grep -E '[e]mulator|[q]emu' > output/emulator-processes.txt || true
             tail -n 250 output/emulator.log > output/emulator-log-tail.txt || true
             exit 1
           fi
 
-          echo "ADB device is online; waiting up to 360 seconds for Android boot completion..."
+          echo "ADB device is online; waiting for Android boot completion..."
           BOOT_DEADLINE=$((SECONDS + 360))
           BOOTED=0
           while (( SECONDS < BOOT_DEADLINE )); do
             BOOT_STATUS="$(timeout 15 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-            if [[ "$BOOT_STATUS" == "1" ]]; then
-              BOOTED=1
-              break
-            fi
-            if (( SECONDS % 10 < 2 )); then
-              {
-                echo "===== $(date -u +%FT%TZ) boot_completed=${BOOT_STATUS:-unset} ====="
-                adb devices -l || true
-                timeout 10 adb -s emulator-5554 shell getprop ro.build.version.release || true
-                tail -n 25 output/emulator.log || true
-              } | tee -a output/boot-observations.log
-            fi
-            if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
-              echo "::error::Emulator process exited during Android boot."
-              break
-            fi
+            if [[ "$BOOT_STATUS" == "1" ]]; then BOOTED=1; break; fi
             sleep 3
           done
-
           if [[ "$BOOTED" -ne 1 ]]; then
-            echo "::error::ADB connected, but Android did not report sys.boot_completed=1 within 360 seconds."
-            adb devices -l > output/adb-devices-boot-timeout.txt 2>&1 || true
-            timeout 30 adb -s emulator-5554 logcat -d -v threadtime > output/boot-logcat.txt 2>&1 || true
-            tail -n 300 output/emulator.log > output/emulator-log-tail.txt || true
-            ps auxww | grep -E '[e]mulator|[q]emu' > output/emulator-processes.txt || true
+            echo "::error::Android boot did not complete."
+            adb logcat -d -v threadtime > output/boot-logcat.txt 2>&1 || true
             exit 1
           fi
-
           adb devices -l | tee output/adb-devices.txt
           adb shell getprop ro.build.version.release | tee output/android-version.txt
+          adb shell df -h /data /sdcard | tee output/storage-before-install.txt
           adb shell input keyevent 82 || true
 
       - name: Install and inspect game
@@ -169,31 +136,27 @@ jobs:
           PKG="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging output/GrandMobile.apk | sed -n "s/^package: name='\\([^']*\\)'.*/\\1/p" | head -1)"
           test -n "$PKG"
           echo "$PKG" | tee output/package-id.txt
-          set +e
           adb install -r output/GrandMobile.apk 2>&1 | tee output/install-result.txt
-          INSTALL_RC=${PIPESTATUS[0]}
-          set -e
-          if [ "$INSTALL_RC" -ne 0 ]; then
-            echo "::warning::APK installation failed on x86_64 emulator; inspect install-result.txt and APK ABI list."
-            exit "$INSTALL_RC"
-          fi
           adb shell monkey -p "$PKG" 1 2>&1 | tee output/launch-result.txt || true
-          for i in $(seq -w 1 12); do
-            date -u +%FT%TZ > "output/snapshots/$i-time.txt"
-            adb shell dumpsys activity activities > "output/snapshots/$i-activities.txt" || true
-            adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
-            adb pull /sdcard/window.xml "output/snapshots/$i-window.xml" >/dev/null 2>&1 || true
-            adb shell 'find /sdcard/Android/data /sdcard/Android/obb -type f 2>/dev/null' > "output/snapshots/$i-files.txt" || true
-            adb shell screencap -p /sdcard/current.png >/dev/null 2>&1 || true
-            adb pull /sdcard/current.png "output/snapshots/$i-screen.png" >/dev/null 2>&1 || true
-            if ! adb shell pidof "$PKG" >/dev/null 2>&1; then
-              echo "App process exited at observation $i" | tee -a output/app-process-status.txt
-              break
-            fi
-            sleep 15
-          done
-          adb shell 'find /sdcard/Android/data /sdcard/Android/obb -type f 2>/dev/null' > output/game-files-list.txt || true
+          sleep 20
+          adb shell screencap -p /sdcard/before-taps.png
+          adb pull /sdcard/before-taps.png output/snapshots/before-taps.png
+          adb shell uiautomator dump /sdcard/before-taps.xml >/dev/null 2>&1 || true
+          adb pull /sdcard/before-taps.xml output/snapshots/before-taps.xml >/dev/null 2>&1 || true
+
+          # Dismiss Android's immersive-mode hint, then choose "УЖЕ ИГРАЛ" (left button).
+          adb shell input tap 1255 430
+          sleep 3
+          adb shell input tap 510 770
+          sleep 20
+
+          adb shell screencap -p /sdcard/after-already-played.png
+          adb pull /sdcard/after-already-played.png output/snapshots/after-already-played.png
+          adb shell uiautomator dump /sdcard/after-already-played.xml >/dev/null 2>&1 || true
+          adb pull /sdcard/after-already-played.xml output/snapshots/after-already-played.xml >/dev/null 2>&1 || true
+          adb shell df -h /data /sdcard | tee output/storage-after-tap.txt
           adb shell pidof "$PKG" > output/final-app-pid.txt 2>&1 || true
+          adb shell 'find /sdcard/Android/data /sdcard/Android/obb -type f 2>/dev/null' > output/game-files-list.txt || true
           adb logcat -d -v threadtime > output/logcat.txt || true
           grep -n -B 8 -A 30 -E 'Fatal signal|SIGILL|FATAL EXCEPTION|ndk_translation|Undefined instruction' output/logcat.txt > output/crash-summary.txt || true
           adb shell dumpsys package "$PKG" > output/package-info.txt || true
