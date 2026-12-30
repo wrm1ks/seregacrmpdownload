@@ -285,8 +285,50 @@ jobs:
           PY
           if [[ -s output/guest-login-button.txt && "$POST_TAP_READY" -eq 1 ]]; then
             read -r GX GY < output/guest-login-button.txt
-            adb -s emulator-5554 shell input tap "$GX" "$GY" > output/guest-login-tap.txt 2>&1 || true
-            echo "Guest login tap sent at $GX,$GY" >> output/guest-login-tap.txt
+
+            # The prior run proved the bounds are correct (center 960,676), but
+            # ADB briefly reports "device offline" during the game's transition.
+            # Recover and verify the transport immediately before sending input.
+            GUEST_INPUT_READY=0
+            for attempt in $(seq 1 30); do
+              adb reconnect offline >/dev/null 2>&1 || true
+              STATE="$(adb -s emulator-5554 get-state 2>/dev/null | tr -d '\r' || true)"
+              if [[ "$STATE" == "device" ]]; then
+                GUEST_INPUT_READY=1
+                break
+              fi
+              if (( attempt % 5 == 0 )); then
+                adb kill-server >/dev/null 2>&1 || true
+                adb start-server >/dev/null 2>&1 || true
+                adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+              fi
+              sleep 2
+            done
+            echo "GUEST_INPUT_ADB_READY=$GUEST_INPUT_READY" | tee output/guest-input-recovery.txt
+            adb devices -l >> output/guest-input-recovery.txt 2>&1 || true
+
+            GUEST_TAP_OK=0
+            if [[ "$GUEST_INPUT_READY" -eq 1 ]]; then
+              for attempt in $(seq 1 5); do
+                if adb -s emulator-5554 shell input tap "$GX" "$GY" > output/guest-login-tap.txt 2>&1; then
+                  echo "Guest login tap accepted at $GX,$GY on attempt $attempt" >> output/guest-login-tap.txt
+                  GUEST_TAP_OK=1
+                  break
+                fi
+                echo "Tap attempt $attempt failed; reconnecting ADB." >> output/guest-login-tap.txt
+                adb reconnect offline >/dev/null 2>&1 || true
+                sleep 3
+                for wait_attempt in $(seq 1 10); do
+                  STATE="$(adb -s emulator-5554 get-state 2>/dev/null | tr -d '\r' || true)"
+                  [[ "$STATE" == "device" ]] && break
+                  sleep 2
+                done
+              done
+            else
+              echo "ADB never became ready; guest tap was not sent." > output/guest-login-tap.txt
+            fi
+            echo "GUEST_TAP_OK=$GUEST_TAP_OK" >> output/guest-login-tap.txt
+
             sleep 35
             adb reconnect offline >/dev/null 2>&1 || true
             GUEST_READY=0
