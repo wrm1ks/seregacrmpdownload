@@ -352,6 +352,103 @@ jobs:
             echo "Guest login button not found; no blind tap was sent." > output/guest-login-tap.txt
           fi
 
+      - name: Enter game menu and inspect server selection
+        if: always()
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -uo pipefail
+          mkdir -p output/snapshots
+          adb start-server >/dev/null 2>&1 || true
+          adb reconnect offline >/dev/null 2>&1 || true
+          READY=0
+          for attempt in $(seq 1 30); do
+            STATE="$(adb -s emulator-5554 get-state 2>/dev/null | tr -d '\r' || true)"
+            if [[ "$STATE" == "device" ]]; then READY=1; break; fi
+            if (( attempt % 5 == 0 )); then
+              adb kill-server >/dev/null 2>&1 || true
+              adb start-server >/dev/null 2>&1 || true
+              adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+            fi
+            sleep 2
+          done
+          echo "PLAY_STAGE_ADB_READY=$READY" | tee output/play-stage-recovery.txt
+          if [[ "$READY" -ne 1 ]]; then
+            echo "ADB unavailable; Play was not tapped." > output/play-stage-result.txt
+            exit 0
+          fi
+
+          timeout 30 adb -s emulator-5554 shell uiautomator dump /sdcard/before-play.xml >/dev/null 2>&1 || true
+          timeout 30 adb -s emulator-5554 pull /sdcard/before-play.xml output/snapshots/before-play.xml >/dev/null 2>&1 || true
+          timeout 30 adb -s emulator-5554 exec-out screencap -p > output/snapshots/before-play.png 2>/dev/null || true
+
+          # Locate the actual enabled Play control from the accessibility tree.
+          python3 - <<'PY'
+          import re, xml.etree.ElementTree as ET
+          path='output/snapshots/before-play.xml'
+          try:
+              root=ET.parse(path).getroot()
+              for node in root.iter('node'):
+                  label=(node.attrib.get('text','')+' '+node.attrib.get('content-desc','')).casefold().replace('ё','е')
+                  if 'играть' in label and node.attrib.get('enabled')=='true' and node.attrib.get('clickable')=='true':
+                      m=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',node.attrib.get('bounds',''))
+                      if m:
+                          x1,y1,x2,y2=map(int,m.groups())
+                          open('output/play-button.txt','w').write(f'{(x1+x2)//2} {(y1+y2)//2}')
+                          print('Play control detected:',(x1+x2)//2,(y1+y2)//2,node.attrib.get('bounds'))
+                          break
+          except Exception as e:
+              print('Play detection error:',e)
+          PY
+
+          if [[ -s output/play-button.txt ]]; then
+            read -r X Y < output/play-button.txt
+            if adb -s emulator-5554 shell input tap "$X" "$Y" > output/play-tap.txt 2>&1; then
+              echo "PLAY_BUTTON_DETECTED=1" | tee output/play-stage-result.txt
+              echo "Tap accepted at $X,$Y" >> output/play-stage-result.txt
+            else
+              echo "PLAY_BUTTON_DETECTED=1; tap command failed at $X,$Y" | tee output/play-stage-result.txt
+            fi
+          else
+            echo "PLAY_BUTTON_DETECTED=0; no blind tap sent." | tee output/play-stage-result.txt
+          fi
+
+          sleep 20
+          adb reconnect offline >/dev/null 2>&1 || true
+          READY_AFTER=0
+          for attempt in $(seq 1 25); do
+            STATE="$(adb -s emulator-5554 get-state 2>/dev/null | tr -d '\r' || true)"
+            if [[ "$STATE" == "device" ]]; then READY_AFTER=1; break; fi
+            sleep 2
+          done
+          echo "ADB_READY_AFTER_PLAY=$READY_AFTER" | tee output/play-stage-after-recovery.txt
+          if [[ "$READY_AFTER" -eq 1 ]]; then
+            timeout 30 adb -s emulator-5554 exec-out screencap -p > output/snapshots/after-play.png 2>/dev/null || true
+            timeout 30 adb -s emulator-5554 shell uiautomator dump /sdcard/after-play.xml >/dev/null 2>&1 || true
+            timeout 30 adb -s emulator-5554 pull /sdcard/after-play.xml output/snapshots/after-play.xml >/dev/null 2>&1 || true
+            adb -s emulator-5554 shell dumpsys activity activities > output/activities-after-play.txt 2>&1 || true
+            adb -s emulator-5554 logcat -d -v threadtime > output/logcat-after-play.txt 2>&1 || true
+          else
+            echo "ADB unavailable after Play transition." > output/after-play-adb-error.txt
+          fi
+
+          # If a server list is now visible, record enabled server controls.
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          p='output/snapshots/after-play.xml'
+          try:
+              root=ET.parse(p).getroot()
+              rows=[]
+              for n in root.iter('node'):
+                  label=(n.attrib.get('text','')+' '+n.attrib.get('content-desc','')).strip()
+                  if label and n.attrib.get('enabled')=='true':
+                      rows.append((label,n.attrib.get('bounds','')))
+              open('output/after-play-enabled-controls.txt','w').write('\n'.join(f'{a} {b}' for a,b in rows[:100]))
+              print('Captured enabled controls:',len(rows))
+          except Exception as e:
+              open('output/after-play-enabled-controls.txt','w').write(str(e))
+          PY
+
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
