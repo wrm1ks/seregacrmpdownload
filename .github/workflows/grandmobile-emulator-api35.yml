@@ -217,29 +217,53 @@ jobs:
           PY
           if [[ -s output/already-played-button.txt ]]; then
             read -r X Y < output/already-played-button.txt
-            adb shell input tap "$X" "$Y" > output/already-played-tap.txt 2>&1
+            adb -s emulator-5554 shell input tap "$X" "$Y" > output/already-played-tap.txt 2>&1 || true
           else
             echo "Button not found in UI hierarchy; no blind tap." > output/already-played-tap.txt
           fi
-          sleep 12
-          adb shell screencap -p /data/local/tmp/after-already-played.png > output/screencap-result.txt 2>&1
-          adb pull /data/local/tmp/after-already-played.png output/snapshots/after-already-played.png >> output/screencap-result.txt 2>&1
-          adb shell uiautomator dump /data/local/tmp/after-already-played.xml > output/uiautomator-result.txt 2>&1
-          adb pull /data/local/tmp/after-already-played.xml output/snapshots/after-already-played.xml >> output/uiautomator-result.txt 2>&1
-          adb shell df -h /data /sdcard > output/storage-after-tap.txt 2>&1
-          adb shell pidof "$PKG" > output/final-app-pid.txt 2>&1
-          adb logcat -d -v threadtime > output/logcat.txt 2>&1
-          grep -n -B 8 -A 30 -E 'Fatal signal|SIGILL|FATAL EXCEPTION|ndk_translation|Undefined instruction' output/logcat.txt > output/crash-summary.txt || true
-          adb shell dumpsys package "$PKG" > output/package-info.txt 2>&1
-          adb shell screencap -p /data/local/tmp/final.png > output/final-screencap.txt 2>&1
-          adb pull /data/local/tmp/final.png output/final.png >> output/final-screencap.txt 2>&1
-          adb shell pidof "$PKG" > output/final-app-pid.txt 2>&1 || true
-          adb shell 'find /storage/emulated/0/Android/data /storage/emulated/0/Android/obb -type f 2>/dev/null' > output/game-files-list.txt || true
-          adb logcat -d -v threadtime > output/logcat.txt || true
-          grep -n -B 8 -A 30 -E 'Fatal signal|SIGILL|FATAL EXCEPTION|ndk_translation|Undefined instruction' output/logcat.txt > output/crash-summary.txt || true
-          adb shell dumpsys package "$PKG" > output/package-info.txt || true
-          adb shell screencap -p /data/local/tmp/final.png
-          adb pull /data/local/tmp/final.png output/final.png || true
+
+          # The game may restart the Android transport while transitioning. Capture
+          # a short-delay frame first, then actively recover ADB before final diagnostics.
+          sleep 3
+          adb reconnect offline >/dev/null 2>&1 || true
+          POST_TAP_READY=0
+          for attempt in $(seq 1 15); do
+            if adb devices | awk '$1=="emulator-5554" && $2=="device" {found=1} END {exit !found}'; then
+              POST_TAP_READY=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$POST_TAP_READY" -ne 1 ]]; then
+            adb kill-server >/dev/null 2>&1 || true
+            adb start-server >/dev/null 2>&1 || true
+            adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+            for attempt in $(seq 1 20); do
+              if adb devices | awk '$1=="emulator-5554" && $2=="device" {found=1} END {exit !found}'; then
+                POST_TAP_READY=1
+                break
+              fi
+              sleep 2
+            done
+          fi
+          echo "POST_TAP_ADB_READY=$POST_TAP_READY" | tee output/adb-post-tap-recovery.txt
+          adb devices -l >> output/adb-post-tap-recovery.txt 2>&1 || true
+
+          if [[ "$POST_TAP_READY" -eq 1 ]]; then
+            timeout 30 adb -s emulator-5554 exec-out screencap -p > output/snapshots/after-already-played.png 2> output/screencap-result.txt || true
+            timeout 30 adb -s emulator-5554 shell uiautomator dump /sdcard/after-already-played.xml >/dev/null 2>&1 || true
+            timeout 30 adb -s emulator-5554 pull /sdcard/after-already-played.xml output/snapshots/after-already-played.xml > output/uiautomator-result.txt 2>&1 || true
+            adb -s emulator-5554 shell df -h /data /sdcard > output/storage-after-tap.txt 2>&1 || true
+            adb -s emulator-5554 shell pidof "$PKG" > output/final-app-pid.txt 2>&1 || true
+            adb -s emulator-5554 logcat -d -v threadtime > output/logcat.txt 2>&1 || true
+            adb -s emulator-5554 shell dumpsys package "$PKG" > output/package-info.txt 2>&1 || true
+          else
+            echo "ADB remained unavailable after the game button tap." > output/after-tap-adb-error.txt
+            adb devices -l > output/adb-devices-after-tap.txt 2>&1 || true
+            tail -n 300 output/emulator.log > output/emulator-log-after-tap.txt || true
+            adb logcat -d -v threadtime > output/logcat.txt 2>&1 || true
+          fi
+          grep -n -B 8 -A 30 -E 'Fatal signal|SIGILL|FATAL EXCEPTION|ndk_translation|Undefined instruction|com.grand.cr' output/logcat.txt > output/crash-summary.txt || true
 
       - name: Upload diagnostics
         if: always()
