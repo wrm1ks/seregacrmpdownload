@@ -272,9 +272,9 @@ jobs:
           try:
               root=ET.parse(p).getroot()
               for node in root.iter('node'):
-                  label=(node.attrib.get('text','')+' '+node.attrib.get('content-desc','')).replace('\\n',' ').strip().casefold()
+                  label=(node.attrib.get('text','')+' '+node.attrib.get('content-desc','')).replace(chr(10),' ').strip().casefold()
                   bounds=node.attrib.get('bounds','')
-                  nums=re.findall(r'\\d+', bounds)
+                  nums=re.findall(r'\d+', bounds)
                   if 'войти как гость' in label and node.attrib.get('enabled')=='true' and len(nums)==4:
                       x1,y1,x2,y2=map(int,nums)
                       open('output/guest-login-button.txt','w').write(f'{(x1+x2)//2} {(y1+y2)//2}')
