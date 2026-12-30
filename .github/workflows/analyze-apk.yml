@@ -1,0 +1,83 @@
+name: Download and inspect Grand Mobile APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  download-and-inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download original APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          URL="https://grand-mobile.servers4.pro/android/GrandMobile.apk"
+          curl --fail --location --retry 3 --retry-delay 5 \
+            --connect-timeout 30 --max-time 1200 \
+            --user-agent "Mozilla/5.0 (compatible; APK-inspector/1.0)" \
+            "$URL" -o output/GrandMobile.apk
+          test -s output/GrandMobile.apk
+          echo "Downloaded bytes: $(stat -c%s output/GrandMobile.apk)"
+          file output/GrandMobile.apk
+          python - <<'PY'
+          import zipfile
+          p = "output/GrandMobile.apk"
+          if not zipfile.is_zipfile(p):
+              raise SystemExit("ERROR: downloaded file is not a valid ZIP/APK")
+          with zipfile.ZipFile(p) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit("ERROR: CRC check failed: " + bad)
+              names = z.namelist()
+              if "AndroidManifest.xml" not in names:
+                  raise SystemExit("ERROR: AndroidManifest.xml is missing; archive may not be a complete APK")
+          print("APK ZIP structure and CRC checks passed.")
+          PY
+
+      - name: Inspect APK structure and ABIs
+        shell: bash
+        run: |
+          python - <<'PY' | tee output/analysis.txt
+          import zipfile, os, collections
+          p = "output/GrandMobile.apk"
+          with zipfile.ZipFile(p) as z:
+              names = z.namelist()
+              print("File size:", os.path.getsize(p), "bytes")
+              print("Entries:", len(names))
+              print("DEX:", *[n for n in names if n.endswith(".dex")], sep="\\n  ")
+              libs = [n for n in names if n.startswith("lib/") and n.endswith(".so")]
+              print("\\nNative libraries:", len(libs))
+              by_abi = collections.defaultdict(list)
+              for n in libs:
+                  parts = n.split("/")
+                  if len(parts) >= 3:
+                      by_abi[parts[1]].append(n)
+              for abi, items in sorted(by_abi.items()):
+                  print(f"  {abi}: {len(items)} libraries")
+                  for item in items:
+                      print("    " + item)
+              print("\\nManifest present:", "AndroidManifest.xml" in names)
+              print("Resources table present:", "resources.arsc" in names)
+              sig = [n for n in names if n.startswith("META-INF/") and n.upper().endswith((".RSA", ".DSA", ".EC", ".SF"))]
+              print("Legacy signature files:", *sig, sep="\\n  ")
+              print("\\nTop-level entries:")
+              for n in names:
+                  if "/" not in n.rstrip("/"):
+                      print("  " + n)
+          PY
+
+      - name: Upload APK and analysis report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grand-mobile-apk-analysis
+          path: |
+            output/GrandMobile.apk
+            output/analysis.txt
+          if-no-files-found: warn
+          retention-days: 3
