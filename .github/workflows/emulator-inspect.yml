@@ -35,12 +35,29 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_2
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          avd-name: grandmobile-inspector
+          force-avd-creation: true
+          cores: 2
+          ram-size: 2048M
+          heap-size: 512M
+          emulator-boot-timeout: 900
+          disable-linux-hw-accel: auto
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
+          pre-emulator-launch-script: |
+            echo "=== Host virtualization diagnostics ==="
+            ls -l /dev/kvm || true
+            grep -E 'vmx|svm' /proc/cpuinfo | head -2 || true
+            echo "=== Installed emulator ==="
+            emulator -version || true
+            echo "=== AVD definitions ==="
+            avdmanager list avd || true
           script: |
             set -euxo pipefail
             mkdir -p output/emulator output/game-files/external-data output/game-files/obb
+            adb devices -l | tee output/emulator/adb-devices.txt
             adb wait-for-device
+            timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 2; done'
             adb shell getprop ro.build.version.release > output/emulator/android-version.txt
             adb shell getprop ro.product.cpu.abilist > output/emulator/emulator-abis.txt
             adb install -r output/GrandMobile.apk 2>&1 | tee output/emulator/install.txt
@@ -80,15 +97,13 @@ jobs:
                 open("output/emulator/guest-login.txt","w").write("No clearly labelled guest button found; no tap performed.")
             PY
 
-            # Save post-login screen and hierarchy for the next controlled navigation step.
             sleep 90
             adb shell screencap -p /sdcard/after-guest.png
             adb pull /sdcard/after-guest.png output/emulator/after-guest.png
             adb shell uiautomator dump /sdcard/window-after.xml >/dev/null 2>&1 || true
             adb pull /sdcard/window-after.xml output/emulator/window-after.xml >/dev/null 2>&1 || true
 
-            # Snapshot only app-specific shared storage and OBB (game resources).
-            # Do not copy private app data, preferences, databases, or login/session tokens.
+            # Capture only public/shared game resource directories, never private app data.
             cat > output/emulator/capture-storage.sh <<'SH'
             #!/usr/bin/env bash
             set +e
@@ -100,13 +115,10 @@ jobs:
             SH
             chmod +x output/emulator/capture-storage.sh
 
-            # Observe for up to 18 minutes; take repeated snapshots so partially
-            # downloaded files are preserved if the run later fails or times out.
             for n in $(seq 1 36); do
               echo "Snapshot $n at $(date -u +%FT%TZ)" | tee -a output/emulator/capture-timeline.txt
               bash output/emulator/capture-storage.sh "$PKG" >> output/emulator/storage-pulls.txt
               adb logcat -d -v time > output/emulator/logcat-latest.txt
-              adb shell dumpsys netstats detail > "output/emulator/netstats-$n.txt" 2>&1 || true
               sleep 30
             done
 
@@ -118,7 +130,6 @@ jobs:
             adb shell dumpsys activity activities > output/emulator/activities.txt
             adb shell dumpsys package "$PKG" > output/emulator/package-dump.txt
 
-            # Produce deterministic inventory and hashes of captured game files.
             python - <<'PY'
             import hashlib, os
             root="output/game-files"
