@@ -1,3 +1,4 @@
+# Android 15 test: checks whether a newer ARM translation runtime avoids the Android 11 SIGILL crash.
 name: Grand Mobile - Android 15 emulator test
 
 on:
