@@ -148,12 +148,49 @@ jobs:
           # Dismiss Android's immersive-mode hint, then choose "УЖЕ ИГРАЛ" (left button).
           # The immersive-mode dialog is centered at [303,0]-[1616,625] on 1920x1080.
           # "Got it" bounds from UIAutomator: [1371,436][1553,562].
-          adb shell input tap 1462 499
-          sleep 4
-          adb shell screencap -p /data/local/tmp/after-dismiss.png
-          adb pull /data/local/tmp/after-dismiss.png output/snapshots/after-dismiss.png
-          adb shell uiautomator dump /data/local/tmp/after-dismiss.xml >/dev/null 2>&1 || true
-          adb pull /data/local/tmp/after-dismiss.xml output/snapshots/after-dismiss.xml >/dev/null 2>&1 || true
+          # The screenshot preview is scaled, while Android input uses the 1920x1080
+          # logical display coordinates. Tap the center of the system "Got it" button.
+          adb shell input tap 1462 499 || true
+          sleep 2
+          adb shell input keyevent 66 || true
+          sleep 2
+          adb shell input tap 1462 499 || true
+          sleep 3
+
+          # A full-screen transition can briefly drop the ADB transport. Recover it
+          # before collecting screenshots or tapping the game's first button.
+          adb reconnect offline >/dev/null 2>&1 || true
+          ADB_READY=0
+          for attempt in $(seq 1 30); do
+            if adb devices | awk '$1=="emulator-5554" && $2=="device" {found=1} END {exit !found}'; then
+              ADB_READY=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$ADB_READY" -ne 1 ]]; then
+            adb kill-server || true
+            adb start-server || true
+            for attempt in $(seq 1 20); do
+              if adb devices | awk '$1=="emulator-5554" && $2=="device" {found=1} END {exit !found}'; then
+                ADB_READY=1
+                break
+              fi
+              sleep 2
+            done
+          fi
+          echo "ADB_READY=$ADB_READY" | tee output/adb-recovery.txt
+          adb devices -l >> output/adb-recovery.txt 2>&1 || true
+          if [[ "$ADB_READY" -eq 1 ]]; then
+            adb shell screencap -p /data/local/tmp/after-dismiss.png
+            adb pull /data/local/tmp/after-dismiss.png output/snapshots/after-dismiss.png
+            adb shell uiautomator dump /data/local/tmp/after-dismiss.xml >/dev/null 2>&1 || true
+            adb pull /data/local/tmp/after-dismiss.xml output/snapshots/after-dismiss.xml >/dev/null 2>&1 || true
+          else
+            echo "ADB did not recover after dismissing the Android full-screen hint." > output/after-dismiss-error.txt
+            adb logcat -d -v threadtime > output/logcat-after-adb-loss.txt 2>&1 || true
+            exit 1
+          fi
 
           # Locate the real "УЖЕ ИГРАЛ" control by its accessibility label.
           set +e
