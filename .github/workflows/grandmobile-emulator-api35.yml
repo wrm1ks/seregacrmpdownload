@@ -125,7 +125,8 @@ jobs:
           fi
           adb devices -l | tee output/adb-devices.txt
           adb shell getprop ro.build.version.release | tee output/android-version.txt
-          adb shell df -h /data /sdcard | tee output/storage-before-install.txt
+          adb shell df -h /data | tee output/storage-before-install.txt
+          adb shell ls -ld /storage/emulated/0 2>&1 | tee output/shared-storage-path.txt || true
           adb shell input keyevent 82 || true
 
       - name: Install and inspect game
@@ -139,33 +140,33 @@ jobs:
           adb install -r output/GrandMobile.apk 2>&1 | tee output/install-result.txt
           adb shell monkey -p "$PKG" 1 2>&1 | tee output/launch-result.txt || true
           sleep 20
-          adb shell screencap -p /sdcard/before-taps.png
-          adb pull /sdcard/before-taps.png output/snapshots/before-taps.png
-          adb shell uiautomator dump /sdcard/before-taps.xml >/dev/null 2>&1 || true
-          adb pull /sdcard/before-taps.xml output/snapshots/before-taps.xml >/dev/null 2>&1 || true
+          adb shell screencap -p /data/local/tmp/before-taps.png
+          adb pull /data/local/tmp/before-taps.png output/snapshots/before-taps.png
+          adb shell uiautomator dump /data/local/tmp/before-taps.xml >/dev/null 2>&1 || true
+          adb pull /data/local/tmp/before-taps.xml output/snapshots/before-taps.xml >/dev/null 2>&1 || true
 
           # Dismiss Android's immersive-mode hint, then choose "УЖЕ ИГРАЛ" (left button).
           # The immersive-mode dialog is centered at [303,0]-[1616,625] on 1920x1080.
           # "Got it" bounds from UIAutomator: [1371,436][1553,562].
           adb shell input tap 1462 499
           sleep 4
-          adb shell screencap -p /sdcard/after-dismiss.png
-          adb pull /sdcard/after-dismiss.png output/snapshots/after-dismiss.png
-          adb shell uiautomator dump /sdcard/after-dismiss.xml >/dev/null 2>&1 || true
-          adb pull /sdcard/after-dismiss.xml output/snapshots/after-dismiss.xml >/dev/null 2>&1 || true
+          adb shell screencap -p /data/local/tmp/after-dismiss.png
+          adb pull /data/local/tmp/after-dismiss.png output/snapshots/after-dismiss.png
+          adb shell uiautomator dump /data/local/tmp/after-dismiss.xml >/dev/null 2>&1 || true
+          adb pull /data/local/tmp/after-dismiss.xml output/snapshots/after-dismiss.xml >/dev/null 2>&1 || true
 
           # Tap the left-side "already played / skip tutorial" entry on the revealed game screen.
           adb shell input tap 600 800
           sleep 12
 
-          adb shell screencap -p /sdcard/after-already-played.png
-          adb pull /sdcard/after-already-played.png output/snapshots/after-already-played.png
-          adb shell uiautomator dump /sdcard/after-already-played.xml >/dev/null 2>&1 || true
-          adb pull /sdcard/after-already-played.xml output/snapshots/after-already-played.xml >/dev/null 2>&1 || true
+          adb shell screencap -p /data/local/tmp/after-already-played.png
+          adb pull /data/local/tmp/after-already-played.png output/snapshots/after-already-played.png
+          adb shell uiautomator dump /data/local/tmp/after-already-played.xml >/dev/null 2>&1 || true
+          adb pull /data/local/tmp/after-already-played.xml output/snapshots/after-already-played.xml >/dev/null 2>&1 || true
 
           # Tap only a visible, explicitly labelled guest-login button.
-          adb shell uiautomator dump /sdcard/guest-screen.xml >/dev/null 2>&1 || true
-          adb pull /sdcard/guest-screen.xml output/snapshots/guest-screen.xml >/dev/null 2>&1 || true
+          adb shell uiautomator dump /data/local/tmp/guest-screen.xml >/dev/null 2>&1 || true
+          adb pull /data/local/tmp/guest-screen.xml output/snapshots/guest-screen.xml >/dev/null 2>&1 || true
           python3 - <<'PY'
           import re, xml.etree.ElementTree as ET
           root=ET.parse('output/snapshots/guest-screen.xml').getroot()
@@ -185,18 +186,18 @@ jobs:
           else
             echo "Guest button not exposed; no blind tap."
           fi
-          adb shell screencap -p /sdcard/after-guest.png
-          adb pull /sdcard/after-guest.png output/snapshots/after-guest.png
-          adb shell uiautomator dump /sdcard/after-guest.xml >/dev/null 2>&1 || true
-          adb pull /sdcard/after-guest.xml output/snapshots/after-guest.xml >/dev/null 2>&1 || true
+          adb shell screencap -p /data/local/tmp/after-guest.png
+          adb pull /data/local/tmp/after-guest.png output/snapshots/after-guest.png
+          adb shell uiautomator dump /data/local/tmp/after-guest.xml >/dev/null 2>&1 || true
+          adb pull /data/local/tmp/after-guest.xml output/snapshots/after-guest.xml >/dev/null 2>&1 || true
           adb shell df -h /data /sdcard | tee output/storage-after-tap.txt
           adb shell pidof "$PKG" > output/final-app-pid.txt 2>&1 || true
-          adb shell 'find /sdcard/Android/data /sdcard/Android/obb -type f 2>/dev/null' > output/game-files-list.txt || true
+          adb shell 'find /storage/emulated/0/Android/data /storage/emulated/0/Android/obb -type f 2>/dev/null' > output/game-files-list.txt || true
           adb logcat -d -v threadtime > output/logcat.txt || true
           grep -n -B 8 -A 30 -E 'Fatal signal|SIGILL|FATAL EXCEPTION|ndk_translation|Undefined instruction' output/logcat.txt > output/crash-summary.txt || true
           adb shell dumpsys package "$PKG" > output/package-info.txt || true
-          adb shell screencap -p /sdcard/final.png
-          adb pull /sdcard/final.png output/final.png || true
+          adb shell screencap -p /data/local/tmp/final.png
+          adb pull /data/local/tmp/final.png output/final.png || true
 
       - name: Upload diagnostics
         if: always()
