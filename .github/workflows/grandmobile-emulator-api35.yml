@@ -273,13 +273,13 @@ jobs:
               root=ET.parse(p).getroot()
               for node in root.iter('node'):
                   label=(node.attrib.get('text','')+' '+node.attrib.get('content-desc','')).replace('\\n',' ').strip().casefold()
-                  if 'войти как гость' in label and node.attrib.get('enabled')=='true':
-                      m=re.fullmatch(r'\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]',node.attrib.get('bounds',''))
-                      if m:
-                          x1,y1,x2,y2=map(int,m.groups())
-                          open('output/guest-login-button.txt','w').write(f'{(x1+x2)//2} {(y1+y2)//2}')
-                          print('Guest login button detected')
-                          break
+                  bounds=node.attrib.get('bounds','')
+                  nums=re.findall(r'\\d+', bounds)
+                  if 'войти как гость' in label and node.attrib.get('enabled')=='true' and len(nums)==4:
+                      x1,y1,x2,y2=map(int,nums)
+                      open('output/guest-login-button.txt','w').write(f'{(x1+x2)//2} {(y1+y2)//2}')
+                      print('Guest login button detected at', (x1+x2)//2, (y1+y2)//2, 'bounds=',bounds)
+                      break
           except Exception as e:
               print('Guest button detection:',e)
           PY
