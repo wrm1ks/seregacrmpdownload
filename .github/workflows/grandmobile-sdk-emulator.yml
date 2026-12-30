@@ -1,0 +1,132 @@
+name: Grand Mobile - manual Android SDK emulator
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/grandmobile-sdk-emulator.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    # Hosted x64 runner. Android Emulator requires working KVM; fail early if unavailable.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      PKG: com.grand.mobile
+    steps:
+      - name: Check host virtualization
+        shell: bash
+        run: |
+          set -euxo pipefail
+          uname -a
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::This runner has no /dev/kvm. A software-emulated Android x86_64 device is not viable here."
+            exit 1
+          fi
+          sudo chmod 666 /dev/kvm
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          grep -m1 -E 'vmx|svm' /proc/cpuinfo || true
+
+      - name: Install Android SDK and emulator packages
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y unzip
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline-tools.zip
+            mkdir -p /tmp/android-cli
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/android-cli
+            mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
+            cp -a /tmp/android-cli/cmdline-tools/. "$ANDROID_HOME/cmdline-tools/latest/"
+          fi
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "platform-tools" "platforms;android-30" "build-tools;30.0.3" "emulator" "system-images;android-30;google_apis;x86_64"
+          sdkmanager --list_installed
+
+      - name: Download APK and inspect supported ABIs
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p output
+          curl --fail --location --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 1200 \
+            --user-agent "Mozilla/5.0 (compatible; GrandMobile-inspector/1.0)" \
+            "https://grand-mobile.servers4.pro/android/GrandMobile.apk" -o output/GrandMobile.apk
+          sha256sum output/GrandMobile.apk | tee output/apk-sha256.txt
+          stat -c 'APK bytes: %s' output/GrandMobile.apk | tee output/apk-size.txt
+          unzip -Z1 output/GrandMobile.apk | grep '^lib/[^/]*/' | cut -d/ -f2 | sort -u | tee output/apk-abis.txt || true
+          unzip -tq output/GrandMobile.apk
+          if ! grep -qx 'x86_64' output/apk-abis.txt; then
+            echo "::warning::APK has no x86_64 native libraries. Installation or launch may fail on this emulator; ARM translation is not guaranteed."
+          fi
+
+      - name: Create and boot Android 11 AVD
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "no" | avdmanager create avd -f -n grandmobile-api30 -k "system-images;android-30;google_apis;x86_64" -d pixel_2
+          emulator -version
+          nohup emulator -avd grandmobile-api30 -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -camera-back none -accel on > output/emulator.log 2>&1 &
+          echo $! > output/emulator.pid
+          adb start-server
+          adb wait-for-device
+          timeout 420 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | grep -q "^1$"; do sleep 3; done'
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell getprop ro.build.version.release | tee output/android-version.txt
+          adb devices -l | tee output/adb-devices.txt
+
+      - name: Install, launch and observe game resource downloads
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          mkdir -p output/snapshots output/game-files
+          adb install -r output/GrandMobile.apk
+          adb shell monkey -p "$PKG" 1 || true
+          sleep 45
+          adb shell dumpsys activity activities > output/activities-after-launch.txt
+          adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
+          adb pull /sdcard/window.xml output/window-initial.xml || true
+          # Tap only if the visible UI exposes an explicit guest/guest-login label.
+          if grep -Eiq 'guest|гость|гостевой' output/window-initial.xml 2>/dev/null; then
+            echo "Guest-login wording found in UI hierarchy; no credentials will be entered."
+          else
+            echo "No explicit guest-login control detected; stopping at the current screen."
+          fi
+          for i in $(seq -w 1 12); do
+            date -u +%FT%TZ > "output/snapshots/$i-time.txt"
+            adb shell dumpsys activity activities > "output/snapshots/$i-activities.txt" || true
+            adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
+            adb pull /sdcard/window.xml "output/snapshots/$i-window.xml" >/dev/null 2>&1 || true
+            adb shell 'find /sdcard/Android/data /sdcard/Android/obb -type f 2>/dev/null' > "output/snapshots/$i-files.txt" || true
+            sleep 45
+          done
+          adb shell 'find /sdcard/Android/data /sdcard/Android/obb -type f 2>/dev/null' > output/game-files-list.txt || true
+          adb logcat -d -v threadtime > output/logcat.txt || true
+          adb shell dumpsys package "$PKG" > output/package-info.txt || true
+          adb shell screencap -p /sdcard/final.png
+          adb pull /sdcard/final.png output/final.png || true
+          adb shell am force-stop "$PKG" || true
+
+      - name: Upload diagnostics and captured files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grandmobile-sdk-emulator-inspection
+          path: output/
+          if-no-files-found: warn
+          retention-days: 3
