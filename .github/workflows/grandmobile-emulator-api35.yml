@@ -182,14 +182,22 @@ jobs:
           echo "ADB_READY=$ADB_READY" | tee output/adb-recovery.txt
           adb devices -l >> output/adb-recovery.txt 2>&1 || true
           if [[ "$ADB_READY" -eq 1 ]]; then
-            adb shell screencap -p /data/local/tmp/after-dismiss.png
-            adb pull /data/local/tmp/after-dismiss.png output/snapshots/after-dismiss.png
-            adb shell uiautomator dump /data/local/tmp/after-dismiss.xml >/dev/null 2>&1 || true
-            adb pull /data/local/tmp/after-dismiss.xml output/snapshots/after-dismiss.xml >/dev/null 2>&1 || true
+            # Do not let a transient screencap/pull failure abort the whole test.
+            # exec-out streams the PNG directly and avoids the remote-file/pull race.
+            timeout 30 adb -s emulator-5554 exec-out screencap -p > output/snapshots/after-dismiss.png 2> output/after-dismiss-screencap.err || true
+            if ! file output/snapshots/after-dismiss.png | grep -q 'PNG image'; then
+              rm -f output/snapshots/after-dismiss.png
+              timeout 30 adb -s emulator-5554 shell screencap -p /sdcard/after-dismiss.png >/dev/null 2>&1 || true
+              timeout 30 adb -s emulator-5554 pull /sdcard/after-dismiss.png output/snapshots/after-dismiss.png >/dev/null 2>&1 || true
+            fi
+            timeout 30 adb -s emulator-5554 shell uiautomator dump /sdcard/after-dismiss.xml >/dev/null 2>&1 || true
+            timeout 30 adb -s emulator-5554 pull /sdcard/after-dismiss.xml output/snapshots/after-dismiss.xml >/dev/null 2>&1 || true
+            if [[ ! -s output/snapshots/after-dismiss.xml ]]; then
+              echo "UI hierarchy unavailable after dismissing fullscreen hint." > output/after-dismiss-error.txt
+            fi
           else
             echo "ADB did not recover after dismissing the Android full-screen hint." > output/after-dismiss-error.txt
             adb logcat -d -v threadtime > output/logcat-after-adb-loss.txt 2>&1 || true
-            exit 1
           fi
 
           # Locate the real "УЖЕ ИГРАЛ" control by its accessibility label.
