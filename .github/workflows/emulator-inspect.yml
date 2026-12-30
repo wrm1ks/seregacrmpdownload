@@ -1,0 +1,68 @@
+name: Grand Mobile emulator inspection
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/emulator-inspect.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Download original Grand Mobile APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          curl --fail --location --retry 3 --retry-delay 5 \
+            --connect-timeout 30 --max-time 1200 \
+            --user-agent "Mozilla/5.0 (compatible; GrandMobile-inspector/1.0)" \
+            "https://grand-mobile.servers4.pro/android/GrandMobile.apk" \
+            -o output/GrandMobile.apk
+          test -s output/GrandMobile.apk
+          sha256sum output/GrandMobile.apk | tee output/apk-sha256.txt
+          stat -c 'APK bytes: %s' output/GrandMobile.apk | tee output/apk-size.txt
+
+      - name: Boot Android emulator and inspect game startup
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            set -euxo pipefail
+            mkdir -p output/emulator
+            adb wait-for-device
+            adb shell getprop ro.build.version.release > output/emulator/android-version.txt
+            adb shell getprop ro.product.cpu.abilist > output/emulator/emulator-abis.txt
+            adb install -r output/GrandMobile.apk 2>&1 | tee output/emulator/install.txt
+            PKG="$(apkanalyzer manifest application-id output/GrandMobile.apk)"
+            echo "$PKG" | tee output/emulator/package-name.txt
+            adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>&1 | tee output/emulator/launch.txt
+            sleep 150
+            adb shell screencap -p /sdcard/grandmobile-start.png
+            adb pull /sdcard/grandmobile-start.png output/emulator/start-screen.png
+            adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
+            adb pull /sdcard/window.xml output/emulator/window.xml >/dev/null 2>&1 || true
+            adb logcat -d -v time > output/emulator/logcat.txt
+            adb shell dumpsys activity activities > output/emulator/activities.txt
+            adb shell dumpsys package "$PKG" > output/emulator/package-dump.txt
+            adb shell ls -la "/sdcard/Android/data/$PKG/" > output/emulator/external-data.txt 2>&1 || true
+            adb shell ls -la "/sdcard/Android/obb/$PKG/" > output/emulator/obb-data.txt 2>&1 || true
+
+      - name: Upload emulator inspection
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grand-mobile-emulator-inspection
+          path: output/
+          if-no-files-found: warn
+          retention-days: 3
