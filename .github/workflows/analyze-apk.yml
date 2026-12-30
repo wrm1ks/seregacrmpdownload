@@ -2,6 +2,9 @@ name: Download and inspect Grand Mobile APK
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/analyze-apk.yml'
 
 permissions:
   contents: read
