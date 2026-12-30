@@ -1,0 +1,112 @@
+name: Grand Mobile - Android emulator v2
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/grandmobile-emulator-v2.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Check KVM
+        shell: bash
+        run: |
+          set -euxo pipefail
+          uname -a
+          test -e /dev/kvm || { echo "::error::KVM is not available on this runner"; exit 1; }
+          sudo chmod 666 /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          ls -l /dev/kvm
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install emulator and Android 11 image
+        shell: bash
+        run: |
+          set -euxo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-30" \
+            "build-tools;30.0.3" \
+            "emulator" \
+            "system-images;android-30;google_apis;x86_64"
+          sdkmanager --list_installed
+          command -v emulator
+          command -v adb
+
+      - name: Download and inspect APK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p output
+          curl --fail --location --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 1200 \
+            --user-agent "Mozilla/5.0 (compatible; GrandMobile-inspector/1.0)" \
+            "https://grand-mobile.servers4.pro/android/GrandMobile.apk" -o output/GrandMobile.apk
+          sha256sum output/GrandMobile.apk | tee output/apk-sha256.txt
+          stat -c 'APK bytes: %s' output/GrandMobile.apk | tee output/apk-size.txt
+          unzip -Z1 output/GrandMobile.apk | grep '^lib/[^/]*/' | cut -d/ -f2 | sort -u | tee output/apk-abis.txt || true
+          unzip -tq output/GrandMobile.apk
+          "$ANDROID_HOME/build-tools/30.0.3/aapt" dump badging output/GrandMobile.apk | head -5 | tee output/apk-badging.txt
+
+      - name: Create and boot emulator
+        shell: bash
+        run: |
+          set -euxo pipefail
+          echo "no" | avdmanager create avd -f -n grandmobile-api30 -k "system-images;android-30;google_apis;x86_64" -d pixel_2
+          mkdir -p output
+          nohup emulator -avd grandmobile-api30 -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -camera-back none -accel on > output/emulator.log 2>&1 &
+          echo $! > output/emulator.pid
+          adb start-server
+          adb wait-for-device
+          timeout 420 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | grep -q "^1$"; do sleep 3; done'
+          adb devices -l | tee output/adb-devices.txt
+          adb shell getprop ro.build.version.release | tee output/android-version.txt
+
+      - name: Install and inspect game
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p output/snapshots
+          PKG="$("$ANDROID_HOME/build-tools/30.0.3/aapt" dump badging output/GrandMobile.apk | sed -n "s/^package: name='\\([^']*\\)'.*/\\1/p" | head -1)"
+          test -n "$PKG"
+          echo "$PKG" | tee output/package-id.txt
+          set +e
+          adb install -r output/GrandMobile.apk 2>&1 | tee output/install-result.txt
+          INSTALL_RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$INSTALL_RC" -ne 0 ]; then
+            echo "::warning::APK installation failed on x86_64 emulator; inspect install-result.txt and APK ABI list."
+            exit "$INSTALL_RC"
+          fi
+          adb shell monkey -p "$PKG" 1 2>&1 | tee output/launch-result.txt || true
+          for i in $(seq -w 1 12); do
+            date -u +%FT%TZ > "output/snapshots/$i-time.txt"
+            adb shell dumpsys activity activities > "output/snapshots/$i-activities.txt" || true
+            adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
+            adb pull /sdcard/window.xml "output/snapshots/$i-window.xml" >/dev/null 2>&1 || true
+            adb shell 'find /sdcard/Android/data /sdcard/Android/obb -type f 2>/dev/null' > "output/snapshots/$i-files.txt" || true
+            sleep 45
+          done
+          adb shell 'find /sdcard/Android/data /sdcard/Android/obb -type f 2>/dev/null' > output/game-files-list.txt || true
+          adb logcat -d -v threadtime > output/logcat.txt || true
+          adb shell dumpsys package "$PKG" > output/package-info.txt || true
+          adb shell screencap -p /sdcard/final.png
+          adb pull /sdcard/final.png output/final.png || true
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grandmobile-emulator-v2
+          path: output/
+          if-no-files-found: warn
+          retention-days: 3
