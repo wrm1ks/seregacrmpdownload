@@ -265,38 +265,45 @@ jobs:
           fi
           grep -n -B 8 -A 30 -E 'Fatal signal|SIGILL|FATAL EXCEPTION|ndk_translation|Undefined instruction|com.grand.cr' output/logcat.txt > output/crash-summary.txt || true
 
-          # Step 2: enter as guest only when the authorization screen exposes that control.
+          # Step 2: enter as guest only when the current UI hierarchy exposes that exact control.
+          # Re-dump immediately before detection: the previous run parsed a stale/ancestor
+          # node and tapped y=619 instead of the real button center y=676.
+          timeout 30 adb -s emulator-5554 shell uiautomator dump /sdcard/guest-login-current.xml >/dev/null 2>&1 || true
+          timeout 30 adb -s emulator-5554 pull /sdcard/guest-login-current.xml output/snapshots/guest-login-current.xml >/dev/null 2>&1 || true
+          timeout 30 adb -s emulator-5554 exec-out screencap -p > output/snapshots/before-guest-login.png 2>/dev/null || true
           python3 - <<'PY'
           import re, xml.etree.ElementTree as ET
-          p='output/snapshots/after-already-played.xml'
+          p='output/snapshots/guest-login-current.xml'
           try:
               root=ET.parse(p).getroot()
+              matches=[]
               for node in root.iter('node'):
-                  label=(node.attrib.get('text','')+' '+node.attrib.get('content-desc','')).replace(chr(10),' ').strip().casefold()
-                  bounds=node.attrib.get('bounds','')
-                  nums=re.findall(r'\d+', bounds)
-                  if 'войти как гость' in label and node.attrib.get('enabled')=='true' and len(nums)==4:
-                      x1,y1,x2,y2=map(int,nums)
-                      open('output/guest-login-button.txt','w').write(f'{(x1+x2)//2} {(y1+y2)//2}')
-                      print('Guest login button detected at', (x1+x2)//2, (y1+y2)//2, 'bounds=',bounds)
-                      break
+                  desc=' '.join(node.attrib.get('content-desc','').split()).casefold()
+                  txt=' '.join(node.attrib.get('text','').split()).casefold()
+                  if (desc == 'войти как гость' or txt == 'войти как гость') and node.attrib.get('enabled') == 'true':
+                      m=re.fullmatch(r'\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]',node.attrib.get('bounds',''))
+                      if m:
+                          x1,y1,x2,y2=map(int,m.groups())
+                          matches.append((x1,y1,x2,y2,node.attrib.get('clickable')))
+              if matches:
+                  # Prefer the exact clickable accessibility node, never a parent/substring match.
+                  x1,y1,x2,y2,clickable=next((v for v in matches if v[4]=='true'),matches[0])
+                  cx,cy=(x1+x2)//2,(y1+y2)//2
+                  open('output/guest-login-button.txt','w').write(f'{cx} {cy}')
+                  open('output/guest-login-button-bounds.txt','w').write(f'bounds=[{x1},{y1}][{x2},{y2}] center={cx},{cy} clickable={clickable}\\n')
+                  print('Exact guest button:',open('output/guest-login-button-bounds.txt').read().strip())
+              else:
+                  print('Exact enabled guest-login node not found; no tap.')
           except Exception as e:
-              print('Guest button detection:',e)
+              print('Guest button detection error:',e)
           PY
           if [[ -s output/guest-login-button.txt && "$POST_TAP_READY" -eq 1 ]]; then
             read -r GX GY < output/guest-login-button.txt
-
-            # The prior run proved the bounds are correct (center 960,676), but
-            # ADB briefly reports "device offline" during the game's transition.
-            # Recover and verify the transport immediately before sending input.
             GUEST_INPUT_READY=0
             for attempt in $(seq 1 30); do
               adb reconnect offline >/dev/null 2>&1 || true
-              STATE="$(adb -s emulator-5554 get-state 2>/dev/null | tr -d '\r' || true)"
-              if [[ "$STATE" == "device" ]]; then
-                GUEST_INPUT_READY=1
-                break
-              fi
+              STATE="$(adb -s emulator-5554 get-state 2>/dev/null | tr -d '\\r' || true)"
+              if [[ "$STATE" == "device" ]]; then GUEST_INPUT_READY=1; break; fi
               if (( attempt % 5 == 0 )); then
                 adb kill-server >/dev/null 2>&1 || true
                 adb start-server >/dev/null 2>&1 || true
@@ -306,30 +313,50 @@ jobs:
             done
             echo "GUEST_INPUT_ADB_READY=$GUEST_INPUT_READY" | tee output/guest-input-recovery.txt
             adb devices -l >> output/guest-input-recovery.txt 2>&1 || true
-
             GUEST_TAP_OK=0
             if [[ "$GUEST_INPUT_READY" -eq 1 ]]; then
-              for attempt in $(seq 1 5); do
-                if adb -s emulator-5554 shell input tap "$GX" "$GY" > output/guest-login-tap.txt 2>&1; then
-                  echo "Guest login tap accepted at $GX,$GY on attempt $attempt" >> output/guest-login-tap.txt
-                  GUEST_TAP_OK=1
-                  break
+              echo "Using exact guest button center $GX,$GY" > output/guest-login-tap.txt
+              for attempt in $(seq 1 3); do
+                if adb -s emulator-5554 shell input tap "$GX" "$GY" >> output/guest-login-tap.txt 2>&1; then
+                  echo "Guest tap command accepted at $GX,$GY on attempt $attempt" >> output/guest-login-tap.txt
+                  sleep 12
+                  timeout 30 adb -s emulator-5554 shell uiautomator dump "/sdcard/guest-after-tap-$attempt.xml" >/dev/null 2>&1 || true
+                  timeout 30 adb -s emulator-5554 pull "/sdcard/guest-after-tap-$attempt.xml" "output/snapshots/guest-after-tap-$attempt.xml" >/dev/null 2>&1 || true
+                  timeout 30 adb -s emulator-5554 exec-out screencap -p > "output/snapshots/guest-after-tap-$attempt.png" 2>/dev/null || true
+                  if ! grep -qi 'войти как гость' "output/snapshots/guest-after-tap-$attempt.xml" 2>/dev/null; then
+                    GUEST_TAP_OK=1
+                    echo "Authorization screen changed after guest tap." >> output/guest-login-tap.txt
+                    break
+                  fi
+                  echo "Authorization screen still present; refreshing hierarchy before retry." >> output/guest-login-tap.txt
+                  timeout 30 adb -s emulator-5554 shell uiautomator dump /sdcard/guest-login-retry.xml >/dev/null 2>&1 || true
+                  timeout 30 adb -s emulator-5554 pull /sdcard/guest-login-retry.xml output/snapshots/guest-login-retry.xml >/dev/null 2>&1 || true
+                  python3 - <<'PY'
+          import re, xml.etree.ElementTree as ET
+          try:
+              root=ET.parse('output/snapshots/guest-login-retry.xml').getroot()
+              for n in root.iter('node'):
+                  if ' '.join(n.attrib.get('content-desc','').split()).casefold() == 'войти как гость' and n.attrib.get('enabled') == 'true':
+                      m=re.fullmatch(r'\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]',n.attrib.get('bounds',''))
+                      if m:
+                          x1,y1,x2,y2=map(int,m.groups())
+                          GX,GY=(x1+x2)//2,(y1+y2)//2
+                          print(f'Retry exact center: {GX},{GY}')
+                          break
+          except Exception as e: print('Retry detection:',e)
+          PY
+                  if [[ "$attempt" -lt 3 ]]; then sleep 3; fi
+                else
+                  echo "Tap command failed on attempt $attempt." >> output/guest-login-tap.txt
+                  adb reconnect offline >/dev/null 2>&1 || true
+                  sleep 3
                 fi
-                echo "Tap attempt $attempt failed; reconnecting ADB." >> output/guest-login-tap.txt
-                adb reconnect offline >/dev/null 2>&1 || true
-                sleep 3
-                for wait_attempt in $(seq 1 10); do
-                  STATE="$(adb -s emulator-5554 get-state 2>/dev/null | tr -d '\r' || true)"
-                  [[ "$STATE" == "device" ]] && break
-                  sleep 2
-                done
               done
             else
               echo "ADB never became ready; guest tap was not sent." > output/guest-login-tap.txt
             fi
             echo "GUEST_TAP_OK=$GUEST_TAP_OK" >> output/guest-login-tap.txt
-
-            sleep 35
+            sleep 20
             adb reconnect offline >/dev/null 2>&1 || true
             GUEST_READY=0
             for attempt in $(seq 1 25); do
@@ -349,7 +376,7 @@ jobs:
               tail -n 250 output/emulator.log > output/emulator-after-guest.txt || true
             fi
           else
-            echo "Guest login button not found; no blind tap was sent." > output/guest-login-tap.txt
+            echo "Guest login button not found in fresh UI hierarchy; no blind tap was sent." > output/guest-login-tap.txt
           fi
 
       - name: Enter game menu and inspect server selection
