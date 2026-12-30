@@ -1,0 +1,61 @@
+name: Probe Grand Mobile resource loader
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/probe-loader.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Probe public CDN loader endpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          python - <<'PY' | tee output/probe-report.txt
+          import urllib.request, urllib.error, json, os
+          bases = [
+              "https://api.cdngrand.com",
+              "https://img.cdngrand.com",
+          ]
+          paths = ["/", "/files.json", "/common_files", "/common_files/", "/common_files/files.json"]
+          headers = {"User-Agent":"Mozilla/5.0 GrandMobile-resource-inspector/1.0", "Accept":"*/*"}
+          for base in bases:
+              for path in paths:
+                  url = base + path
+                  req = urllib.request.Request(url, headers=headers)
+                  print("\\n###", url)
+                  try:
+                      with urllib.request.urlopen(req, timeout=20) as r:
+                          data = r.read(1024 * 1024)
+                          print("STATUS:", r.status, "TYPE:", r.headers.get("Content-Type"), "LENGTH:", r.headers.get("Content-Length"))
+                          print("FINAL_URL:", r.geturl())
+                          name = (base.split("//",1)[1].replace(".","_") + path.replace("/","_"))
+                          with open("output/" + (name or "root") + ".bin", "wb") as f: f.write(data)
+                          try:
+                              obj = json.loads(data.decode("utf-8"))
+                              print("JSON:", json.dumps(obj, ensure_ascii=False)[:5000])
+                          except Exception:
+                              print("BODY_PREFIX:", data[:300].decode("utf-8","replace").replace("\\n"," ") )
+                  except urllib.error.HTTPError as e:
+                      print("HTTP_ERROR:", e.code, e.reason)
+                      try: print("BODY:", e.read(500).decode("utf-8","replace"))
+                      except Exception: pass
+                  except Exception as e:
+                      print("ERROR:", type(e).__name__, str(e))
+          PY
+      - name: Upload probe results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grand-mobile-loader-probe
+          path: output/
+          if-no-files-found: warn
+          retention-days: 3
