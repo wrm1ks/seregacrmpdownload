@@ -71,11 +71,11 @@ jobs:
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | avdmanager create avd -f -n grandmobile-api35 -k "system-images;android-35;google_apis;x86_64" -d pixel_2
-          "$ANDROID_HOME/emulator/mksdcard" 4G "$ANDROID_AVD_HOME/grandmobile-api35.avd/sdcard.img"
+          "$ANDROID_HOME/emulator/mksdcard" 8G "$ANDROID_AVD_HOME/grandmobile-api35.avd/sdcard.img"
           sed -i '/^disk\.dataPartition\.size=/d; /^sdcard\.size=/d' "$ANDROID_AVD_HOME/grandmobile-api35.avd/config.ini"
           {
-            echo "disk.dataPartition.size=8G"
-            echo "sdcard.size=4G"
+            echo "disk.dataPartition.size=16G"
+            echo "sdcard.size=8G"
           } >> "$ANDROID_AVD_HOME/grandmobile-api35.avd/config.ini"
           ls -lh "$ANDROID_AVD_HOME/grandmobile-api35.avd/sdcard.img"
           grep -E "^(disk.dataPartition.size|sdcard.size)=" "$ANDROID_AVD_HOME/grandmobile-api35.avd/config.ini" || true
@@ -156,12 +156,39 @@ jobs:
 
           # Tap the left-side "already played / skip tutorial" entry on the revealed game screen.
           adb shell input tap 600 800
-          sleep 20
+          sleep 12
 
           adb shell screencap -p /sdcard/after-already-played.png
           adb pull /sdcard/after-already-played.png output/snapshots/after-already-played.png
           adb shell uiautomator dump /sdcard/after-already-played.xml >/dev/null 2>&1 || true
           adb pull /sdcard/after-already-played.xml output/snapshots/after-already-played.xml >/dev/null 2>&1 || true
+
+          # Tap only a visible, explicitly labelled guest-login button.
+          adb shell uiautomator dump /sdcard/guest-screen.xml >/dev/null 2>&1 || true
+          adb pull /sdcard/guest-screen.xml output/snapshots/guest-screen.xml >/dev/null 2>&1 || true
+          python3 - <<'PY'
+          import re, xml.etree.ElementTree as ET
+          root=ET.parse('output/snapshots/guest-screen.xml').getroot()
+          for node in root.iter('node'):
+              label=(node.attrib.get('text','')+' '+node.attrib.get('content-desc','')).lower()
+              if 'гост' in label or 'guest' in label:
+                  m=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',node.attrib.get('bounds',''))
+                  if m:
+                      a,b,c,d=map(int,m.groups())
+                      open('output/guest-button.txt','w').write(f'{(a+c)//2} {(b+d)//2}\\n')
+                      break
+          PY
+          if [[ -s output/guest-button.txt ]]; then
+            read -r GX GY < output/guest-button.txt
+            adb shell input tap "$GX" "$GY"
+            sleep 25
+          else
+            echo "Guest button not exposed; no blind tap."
+          fi
+          adb shell screencap -p /sdcard/after-guest.png
+          adb pull /sdcard/after-guest.png output/snapshots/after-guest.png
+          adb shell uiautomator dump /sdcard/after-guest.xml >/dev/null 2>&1 || true
+          adb pull /sdcard/after-guest.xml output/snapshots/after-guest.xml >/dev/null 2>&1 || true
           adb shell df -h /data /sdcard | tee output/storage-after-tap.txt
           adb shell pidof "$PKG" > output/final-app-pid.txt 2>&1 || true
           adb shell 'find /sdcard/Android/data /sdcard/Android/obb -type f 2>/dev/null' > output/game-files-list.txt || true
