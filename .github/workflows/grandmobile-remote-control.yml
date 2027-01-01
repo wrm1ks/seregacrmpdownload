@@ -27,7 +27,28 @@ jobs:
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "emulator" "system-images;android-35;google_apis;x86_64"
+          PACKAGES=(
+            "platform-tools"
+            "platforms;android-35"
+            "build-tools;35.0.0"
+            "emulator"
+            "system-images;android-35;google_apis;x86_64"
+          )
+          # Retry transient/corrupt SDK downloads; remove cached archives and the
+          # incomplete system image before each retry.
+          for attempt in 1 2 3; do
+            if "$SDKMANAGER" --install "${PACKAGES[@]}"; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              echo "::error::Android SDK installation failed after 3 attempts."
+              exit 1
+            fi
+            echo "::warning::SDK installation failed (attempt $attempt); clearing SDK download cache and retrying."
+            rm -rf "$HOME/.android/cache" "$ANDROID_HOME/temp"
+            rm -rf "$ANDROID_HOME/system-images/android-35/google_apis/x86_64"
+            sleep 10
+          done
 
       - name: Download official game APK
         shell: bash
