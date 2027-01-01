@@ -280,7 +280,7 @@ jobs:
           [[ -s output/remote-control-url.txt ]] || { tail -100 output/cloudflared.log; exit 1; }
           echo "::notice title=Remote emulator ready::Open the trycloudflare URL from the job log and enter username control plus your repository secret password."
           echo "Remote session active for up to 35 minutes. Do not share the URL or password."
-          for i in $(seq 1 2100); do sleep 1; done
+          for i in $(seq 1 1500); do sleep 1; done
 
       - name: Collect downloaded game resources
         if: always()
@@ -290,25 +290,43 @@ jobs:
           mkdir -p output/game-resources
           adb start-server >/dev/null 2>&1
           adb wait-for-device >/dev/null 2>&1
-          # Collect game-owned external storage and Android's shared Downloads
-          # folder. These are separate from private app databases/preferences.
-          for path in \
-            /sdcard/Android/data/com.grand.cr \
-            /sdcard/Android/obb/com.grand.cr \
-            /sdcard/Download; do
-            name="$(basename "$path")"
-            if adb shell "test -d '$path'" >/dev/null 2>&1; then
-              echo "Collecting $path"
-              adb pull "$path" "output/game-resources/$name" || echo "Could not pull $path"
-            fi
+          # The Android emulator is our own disposable test device. Restart
+          # adbd as root so scoped-storage permissions do not block access to
+          # the game's external OBB/data resource directories.
+          adb root > output/game-resources/adb-root.txt 2>&1
+          for i in $(seq 1 20); do
+            adb wait-for-device >/dev/null 2>&1
+            ID="$(adb shell id 2>/dev/null | tr -d '\r' || true)"
+            [[ "$ID" == *"uid=0"* ]] && break
+            sleep 1
           done
-          # Save a storage inventory so missing/private download locations can
-          # be diagnosed without copying account databases or preferences.
+          adb shell id >> output/game-resources/adb-root.txt 2>&1
+          collect_dir() {
+            local src="$1" dst="$2"
+            if adb shell "test -d '$src'" >/dev/null 2>&1; then
+              echo "Collecting $src"
+              # Exclude app settings, databases, caches and common account
+              # state; retain downloaded game asset files.
+              adb exec-out sh -c "cd '$src' && tar --exclude='./shared_prefs' --exclude='./databases' --exclude='./cache' --exclude='./files/gta_sa.set' -cf - ." > "$dst.tar"
+              if [[ -s "$dst.tar" ]]; then
+                tar -tf "$dst.tar" > "$dst-file-list.txt" 2>&1
+                echo "Archive bytes: $(stat -c %s "$dst.tar")" >> output/game-resources/collection-summary.txt
+              else
+                echo "Empty or inaccessible: $src" >> output/game-resources/collection-summary.txt
+                rm -f "$dst.tar"
+              fi
+            else
+              echo "Not present: $src" >> output/game-resources/collection-summary.txt
+            fi
+          }
+          collect_dir /sdcard/Android/data/com.grand.cr output/game-resources/com.grand.cr
+          collect_dir /sdcard/Android/obb/com.grand.cr output/game-resources/obb-com.grand.cr
+          collect_dir /sdcard/Download output/game-resources/Download
           adb shell "du -ah /sdcard/Android/data/com.grand.cr /sdcard/Android/obb/com.grand.cr /sdcard/Download 2>/dev/null | sort -h | tail -200" \
             > output/game-resources/storage-inventory.txt
+          du -ah output/game-resources 2>/dev/null | sort -h | tail -100 \
+            > output/game-resources/host-inventory.txt
           du -sh output/game-resources 2>/dev/null | tee output/game-resources-size.txt || true
-          find output/game-resources -type f -printf '%p %s bytes\\n' 2>/dev/null \
-            > output/game-resources-file-list.txt || true
 
       - name: Upload remote session diagnostics
         if: always()
