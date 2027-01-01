@@ -181,7 +181,10 @@ jobs:
           # Wait for Python to finish importing Pillow and bind the local HTTP port.
           SERVER_READY=false
           for i in $(seq 1 30); do
-            if curl --fail --silent --max-time 2 http://127.0.0.1:8765/ -o /dev/null; then
+            # The root page is protected by HTTP Basic Auth; an unauthenticated
+            # health probe must treat 401 as proof that the server is listening.
+            HTTP_CODE="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 2 http://127.0.0.1:8765/ || true)"
+            if [[ "$HTTP_CODE" == "200" || "$HTTP_CODE" == "401" ]]; then
               SERVER_READY=true
               break
             fi
