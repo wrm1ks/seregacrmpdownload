@@ -106,10 +106,10 @@ jobs:
             echo "::error::Repository secret REMOTE_CONTROL_PASSWORD is missing or empty."
             exit 1
           fi
-          python3 -m pip install --user --quiet pillow
+          python3 -m pip install --user --quiet aiohttp pillow
           cat > /tmp/remote_control.py <<'PY'
-          import base64, hmac, json, os, subprocess, threading, time
-          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          import asyncio, base64, hmac, json, os, secrets, subprocess, threading, time
+          from aiohttp import web
           from io import BytesIO
           from PIL import Image
 
@@ -118,103 +118,123 @@ jobs:
           ADB = ["adb", "-s", "emulator-5554"]
           FRAME_LOCK = threading.Lock()
           LATEST_FRAME = b""
+          FRAME_VERSION = 0
+          SESSION_TOKEN = secrets.token_urlsafe(32)
+          SCREEN_W, SCREEN_H = 1920, 1080
 
           def capture_loop():
-              global LATEST_FRAME
+              global LATEST_FRAME, FRAME_VERSION
               while True:
                   started = time.monotonic()
                   try:
-                      raw = subprocess.check_output(ADB+["exec-out", "screencap", "-p"], timeout=3)
+                      raw = subprocess.check_output(ADB + ["exec-out", "screencap", "-p"], timeout=2)
                       image = Image.open(BytesIO(raw)).convert("RGB")
-                      image.thumbnail((540, 960), Image.Resampling.BILINEAR)
+                      image.thumbnail((1280, 720), Image.Resampling.BILINEAR)
                       out = BytesIO()
-                      image.save(out, format="JPEG", quality=34, optimize=False)
+                      image.save(out, format="JPEG", quality=48, optimize=False)
                       with FRAME_LOCK:
                           LATEST_FRAME = out.getvalue()
+                          FRAME_VERSION += 1
                   except Exception:
                       pass
-                  time.sleep(max(0.01, 0.10 - (time.monotonic() - started)))
+                  time.sleep(max(0.002, 1 / 30 - (time.monotonic() - started)))
 
           threading.Thread(target=capture_loop, daemon=True).start()
 
           PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-          <title>Grand Mobile remote emulator</title>
+          <title>Grand Mobile — Remote</title>
           <style>
-          *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#111;color:#eee;font:14px sans-serif}
-          header{height:42px;padding:5px 8px;text-align:center;line-height:16px}
-          #s{display:block;width:100vw;height:calc(100dvh - 42px);object-fit:contain;touch-action:none;user-select:none;-webkit-user-drag:none}
-          small{color:#aaa}
+          *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080a0e;color:#eee;font:14px system-ui}
+          #bar{height:34px;padding:7px 10px;display:flex;justify-content:space-between;color:#cbd5e1;background:#111827}
+          #status{color:#86efac}#screen{width:100vw;height:calc(100dvh - 34px);display:block;touch-action:none;object-fit:contain}
           </style>
-          <header>Grand Mobile — горизонтальный режим<br><small>Для лучшего обзора поверни телефон. Нажатия отправляются сразу при касании.</small></header>
-          <img id=s alt="Экран эмулятора"><script>
-          const im=document.getElementById('s');let busy=false;
-          async function refresh(){if(busy)return;busy=true;try{const r=await fetch('/frame?'+Date.now(),{cache:'no-store'});if(r.ok){const b=await r.blob();const u=URL.createObjectURL(b);const old=im.src;im.src=u;if(old.startsWith('blob:'))URL.revokeObjectURL(old)}}catch(e){}finally{busy=false}}
-          function sendTap(e){
-            if(!im.naturalWidth||!im.naturalHeight)return;
-            const r=im.getBoundingClientRect(),scale=Math.min(r.width/im.naturalWidth,r.height/im.naturalHeight);
-            const w=im.naturalWidth*scale,h=im.naturalHeight*scale,left=r.left+(r.width-w)/2,top=r.top+(r.height-h)/2;
-            if(e.clientX<left||e.clientX>left+w||e.clientY<top||e.clientY>top+h)return;
-            const x=Math.max(0,Math.min(1,(e.clientX-left)/w)),y=Math.max(0,Math.min(1,(e.clientY-top)/h));
-            fetch('/tap',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({x,y}),keepalive:true}).catch(()=>{});
+          <div id=bar><span>Grand Mobile · потоковое управление</span><span id=status>Подключение…</span></div>
+          <canvas id=screen></canvas>
+          <script>
+          const token="__SESSION_TOKEN__", canvas=document.getElementById('screen'),ctx=canvas.getContext('2d',{alpha:false}),status=document.getElementById('status');
+          let ws,bitmap=null,active=false,lastMove=0;
+          function connect(){
+            const scheme=location.protocol==='https:'?'wss:':'ws:';
+            ws=new WebSocket(scheme+'//'+location.host+'/ws?token='+encodeURIComponent(token));ws.binaryType='blob';
+            ws.onopen=()=>{status.textContent='Подключено';status.style.color='#86efac'};
+            ws.onclose=()=>{status.textContent='Переподключение…';status.style.color='#fbbf24';setTimeout(connect,700)};
+            ws.onerror=()=>ws.close();
+            ws.onmessage=async e=>{
+              if(typeof e.data==='string'){try{const d=JSON.parse(e.data);if(d.type==='size'){canvas.width=d.width;canvas.height=d.height}}catch{};return}
+              try{const next=await createImageBitmap(e.data);if(!canvas.width||!canvas.height){canvas.width=next.width;canvas.height=next.height}
+                ctx.drawImage(next,0,0,canvas.width,canvas.height);if(bitmap)bitmap.close();bitmap=next;
+              }catch{}
+            };
           }
-          im.addEventListener('pointerdown',e=>{e.preventDefault();sendTap(e);});
-          refresh();setInterval(refresh,100);
+          function send(type,e){
+            if(!ws||ws.readyState!==WebSocket.OPEN||!canvas.width||!canvas.height)return;
+            const r=canvas.getBoundingClientRect(),scale=Math.min(r.width/canvas.width,r.height/canvas.height),w=canvas.width*scale,h=canvas.height*scale,left=r.left+(r.width-w)/2,top=r.top+(r.height-h)/2;
+            const x=Math.max(0,Math.min(canvas.width-1,Math.round((e.clientX-left)/scale))),y=Math.max(0,Math.min(canvas.height-1,Math.round((e.clientY-top)/scale)));
+            ws.send(JSON.stringify({type,x,y}));
+          }
+          canvas.addEventListener('pointerdown',e=>{e.preventDefault();canvas.setPointerCapture(e.pointerId);active=true;send('down',e)});
+          canvas.addEventListener('pointermove',e=>{if(!active)return;const now=performance.now();if(now-lastMove>=16){lastMove=now;send('move',e)}});
+          function release(e){if(!active)return;send('up',e);active=false}
+          canvas.addEventListener('pointerup',release);canvas.addEventListener('pointercancel',release);
+          document.addEventListener('visibilitychange',()=>{if(document.hidden&&active){active=false;if(ws&&ws.readyState===1)ws.send(JSON.stringify({type:'cancel'}))}});
+          connect();
           </script>""".encode("utf-8")
 
-          # Cache logical display dimensions once instead of querying ADB on every tap.
-          import re
-          size_text = subprocess.check_output(ADB+["shell","wm","size"],text=True,timeout=5)
-          match = re.search(r"(?:Override size|Physical size):\s*(\d+)x(\d+)",size_text)
-          if not match:
-              match = re.search(r"(\d+)x(\d+)",size_text)
-          if not match:
-              raise RuntimeError("Could not determine emulator display dimensions")
-          SCREEN_W, SCREEN_H = map(int, match.groups())
+          def authorized(request):
+              value = request.headers.get("Authorization", "")
+              try:
+                  scheme, token = value.split(" ", 1)
+                  raw = base64.b64decode(token).decode()
+                  user, password = raw.split(":", 1)
+                  return scheme.lower() == "basic" and hmac.compare_digest(user.encode(), USER) and hmac.compare_digest(password.encode(), PASSWORD)
+              except Exception:
+                  return False
 
-          class Handler(BaseHTTPRequestHandler):
-              def log_message(self, *args): pass
-              def auth(self):
-                  value=self.headers.get("Authorization","")
-                  try:
-                      scheme, token=value.split(" ",1)
-                      raw=base64.b64decode(token).decode()
-                      user, password=raw.split(":",1)
-                      return scheme.lower()=="basic" and hmac.compare_digest(user.encode(),USER) and hmac.compare_digest(password.encode(),PASSWORD)
-                  except Exception: return False
-              def guard(self):
-                  if self.auth(): return True
-                  self.send_response(401); self.send_header("WWW-Authenticate",'Basic realm="Grand Mobile remote control"')
-                  self.send_header("Content-Length","0"); self.end_headers(); return False
-              def send(self, code, body, kind):
-                  self.send_response(code); self.send_header("Content-Type",kind)
-                  self.send_header("Cache-Control","no-store"); self.send_header("Content-Length",str(len(body)))
-                  self.end_headers(); self.wfile.write(body)
-              def do_GET(self):
-                  if not self.guard(): return
-                  if self.path.split("?")[0]=="/":
-                      self.send(200,PAGE,"text/html; charset=utf-8"); return
-                  if self.path.split("?")[0]=="/frame":
+          async def index(request):
+              if not authorized(request):
+                  return web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="Grand Mobile remote control"'})
+              page = PAGE.replace(b"__SESSION_TOKEN__", SESSION_TOKEN.encode())
+              return web.Response(body=page, content_type="text/html", charset="utf-8", headers={"Cache-Control":"no-store"})
+
+          async def websocket(request):
+              if not hmac.compare_digest(request.query.get("token", ""), SESSION_TOKEN):
+                  raise web.HTTPUnauthorized()
+              ws = web.WebSocketResponse(heartbeat=20, max_msg_size=4096, compress=False)
+              await ws.prepare(request)
+              await ws.send_str(json.dumps({"type":"size","width":SCREEN_W,"height":SCREEN_H}))
+              async def sender():
+                  last_version = -1
+                  while not ws.closed:
                       with FRAME_LOCK:
-                          frame = LATEST_FRAME
-                      if frame:
-                          self.send(200,frame,"image/jpeg")
-                      else:
-                          self.send(503,b"screen warming up","text/plain")
-                      return
-                  self.send(404,b"not found","text/plain")
-              def do_POST(self):
-                  if not self.guard(): return
-                  if self.path!="/tap": self.send(404,b"not found","text/plain"); return
-                  try:
-                      n=int(self.headers.get("Content-Length","0"))
-                      if n>2048: raise ValueError("request too large")
-                      d=json.loads(self.rfile.read(n))
-                      x=max(0,min(1,float(d["x"]))); y=max(0,min(1,float(d["y"])))
-                      subprocess.run(ADB+["shell","input","tap",str(round(x*SCREEN_W)),str(round(y*SCREEN_H))],check=True,timeout=3)
-                      self.send(200,b'{"ok":true}',"application/json")
-                  except Exception:
-                      self.send(400,b'{"ok":false}',"application/json")
-          ThreadingHTTPServer(("127.0.0.1",8765),Handler).serve_forever()
+                          frame, version = LATEST_FRAME, FRAME_VERSION
+                      if frame and version != last_version:
+                          await ws.send_bytes(frame)
+                          last_version = version
+                      await asyncio.sleep(0.005)
+              async def receiver():
+                  async for msg in ws:
+                      if msg.type != web.WSMsgType.TEXT: continue
+                      try:
+                          d=json.loads(msg.data); kind=d.get("type")
+                          if kind not in ("down","move","up","cancel"): continue
+                          if kind == "cancel":
+                              continue
+                          x=max(0,min(SCREEN_W-1,int(d["x"]))); y=max(0,min(SCREEN_H-1,int(d["y"])))
+                          action={"down":"DOWN","move":"MOVE","up":"UP"}[kind]
+                          await asyncio.to_thread(subprocess.run, ADB+["shell","input","motionevent",action,str(x),str(y)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+                      except Exception:
+                          continue
+              send_task=asyncio.create_task(sender())
+              recv_task=asyncio.create_task(receiver())
+              done,pending=await asyncio.wait((send_task,recv_task),return_when=asyncio.FIRST_COMPLETED)
+              for task in pending: task.cancel()
+              await ws.close()
+              return ws
+
+          app=web.Application()
+          app.router.add_get("/",index)
+          app.router.add_get("/ws",websocket)
+          web.run_app(app,host="127.0.0.1",port=8765,print=None,access_log=None)
           PY
           nohup env REMOTE_CONTROL_PASSWORD="$REMOTE_CONTROL_PASSWORD" python3 /tmp/remote_control.py > output/remote-control.log 2>&1 &
           echo $! > output/remote-control.pid
