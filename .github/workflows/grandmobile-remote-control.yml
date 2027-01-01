@@ -1,0 +1,187 @@
+name: Grand Mobile - Remote emulator control
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/grandmobile-remote-control.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  remote-emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Check KVM and prepare Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm || { echo "::error::KVM unavailable"; exit 1; }
+          sudo chmod 666 /dev/kvm
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -n "$SDKMANAGER"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "emulator" "system-images;android-35;google_apis;x86_64"
+
+      - name: Download official game APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          curl --fail --location --retry 3 --connect-timeout 30 --max-time 1200 \
+            --user-agent "Mozilla/5.0" \
+            "https://grand-mobile.servers4.pro/android/GrandMobile.apk" -o output/GrandMobile.apk
+          sha256sum output/GrandMobile.apk | tee output/apk-sha256.txt
+          stat -c 'APK bytes: %s' output/GrandMobile.apk | tee output/apk-size.txt
+
+      - name: Boot emulator and launch game
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME" output
+          echo "no" | avdmanager create avd -f -n grandmobile-remote -k "system-images;android-35;google_apis;x86_64" -d pixel_2
+          {
+            echo "hw.ramSize=8192"
+            echo "disk.dataPartition.size=12G"
+          } >> "$ANDROID_AVD_HOME/grandmobile-remote.avd/config.ini"
+          nohup emulator -avd grandmobile-remote -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -camera-back none -accel on > output/emulator.log 2>&1 &
+          echo $! > output/emulator.pid
+          adb start-server
+          adb wait-for-device
+          for i in $(seq 1 90); do
+            BOOT="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            [[ "$BOOT" == "1" ]] && break
+            sleep 3
+          done
+          [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]
+          adb shell settings put system screen_off_timeout 1800000
+          adb install -r output/GrandMobile.apk
+          adb shell monkey -p com.grand.cr 1
+          sleep 20
+          adb exec-out screencap -p > output/initial-screen.png
+          adb shell wm size | tee output/display-size.txt
+          adb shell dumpsys package com.grand.cr > output/package-info.txt
+
+      - name: Start password-protected remote screen and touch control
+        shell: bash
+        env:
+          REMOTE_CONTROL_PASSWORD: ${{ secrets.REMOTE_CONTROL_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${REMOTE_CONTROL_PASSWORD:-}" ]]; then
+            echo "::error::Repository secret REMOTE_CONTROL_PASSWORD is missing or empty."
+            exit 1
+          fi
+          python3 -m pip install --user --quiet pillow
+          cat > /tmp/remote_control.py <<'PY'
+          import base64, hmac, json, os, subprocess
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from io import BytesIO
+          from PIL import Image
+
+          PASSWORD = os.environ["REMOTE_CONTROL_PASSWORD"].encode()
+          USER = b"control"
+          ADB = ["adb", "-s", "emulator-5554"]
+
+          PAGE = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+          <title>Grand Mobile remote emulator</title>
+          <style>body{margin:0;background:#111;color:#eee;font:16px sans-serif;text-align:center}header{padding:10px}img{display:block;width:100%;max-height:82vh;object-fit:contain;touch-action:none}small{color:#aaa}</style>
+          <header>Grand Mobile — удалённый экран<br><small>Нажимай по изображению. Обновление примерно раз в секунду.</small></header>
+          <img id=s alt="Экран эмулятора"><script>
+          const im=document.getElementById('s');let busy=false;
+          async function refresh(){if(busy)return;busy=true;try{const r=await fetch('/frame?'+Date.now(),{cache:'no-store'});if(r.ok){const b=await r.blob();const u=URL.createObjectURL(b);const old=im.src;im.src=u;if(old.startsWith('blob:'))URL.revokeObjectURL(old)}}catch(e){}finally{busy=false}}
+          im.addEventListener('pointerup',async e=>{const r=im.getBoundingClientRect();const x=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width));const y=Math.max(0,Math.min(1,(e.clientY-r.top)/r.height));await fetch('/tap',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({x,y})});setTimeout(refresh,350)});
+          refresh();setInterval(refresh,1100);
+          </script>"""
+
+          class Handler(BaseHTTPRequestHandler):
+              def log_message(self, *args): pass
+              def auth(self):
+                  value=self.headers.get("Authorization","")
+                  try:
+                      scheme, token=value.split(" ",1)
+                      raw=base64.b64decode(token).decode()
+                      user, password=raw.split(":",1)
+                      return scheme.lower()=="basic" and hmac.compare_digest(user.encode(),USER) and hmac.compare_digest(password.encode(),PASSWORD)
+                  except Exception: return False
+              def guard(self):
+                  if self.auth(): return True
+                  self.send_response(401); self.send_header("WWW-Authenticate",'Basic realm="Grand Mobile remote control"')
+                  self.send_header("Content-Length","0"); self.end_headers(); return False
+              def send(self, code, body, kind):
+                  self.send_response(code); self.send_header("Content-Type",kind)
+                  self.send_header("Cache-Control","no-store"); self.send_header("Content-Length",str(len(body)))
+                  self.end_headers(); self.wfile.write(body)
+              def do_GET(self):
+                  if not self.guard(): return
+                  if self.path.split("?")[0]=="/":
+                      self.send(200,PAGE,"text/html; charset=utf-8"); return
+                  if self.path.split("?")[0]=="/frame":
+                      try:
+                          raw=subprocess.check_output(ADB+["exec-out","screencap","-p"],timeout=8)
+                          im=Image.open(BytesIO(raw)).convert("RGB")
+                          im.thumbnail((720,1280))
+                          out=BytesIO(); im.save(out,format="JPEG",quality=42,optimize=True)
+                          self.send(200,out.getvalue(),"image/jpeg")
+                      except Exception:
+                          self.send(503,b"screen unavailable","text/plain")
+                      return
+                  self.send(404,b"not found","text/plain")
+              def do_POST(self):
+                  if not self.guard(): return
+                  if self.path!="/tap": self.send(404,b"not found","text/plain"); return
+                  try:
+                      n=int(self.headers.get("Content-Length","0"))
+                      if n>2048: raise ValueError("request too large")
+                      d=json.loads(self.rfile.read(n))
+                      x=max(0,min(1,float(d["x"]))); y=max(0,min(1,float(d["y"])))
+                      size=subprocess.check_output(ADB+["shell","wm","size"],text=True,timeout=5)
+                      import re
+                      m=re.search(r"(\d+)x(\d+)",size)
+                      if not m: raise ValueError("screen size unavailable")
+                      w,h=map(int,m.groups())
+                      subprocess.run(ADB+["shell","input","tap",str(round(x*w)),str(round(y*h))],check=True,timeout=5)
+                      self.send(200,b'{"ok":true}',"application/json")
+                  except Exception:
+                      self.send(400,b'{"ok":false}',"application/json")
+          ThreadingHTTPServer(("127.0.0.1",8765),Handler).serve_forever()
+          PY
+          nohup env REMOTE_CONTROL_PASSWORD="$REMOTE_CONTROL_PASSWORD" python3 /tmp/remote_control.py > output/remote-control.log 2>&1 &
+          echo $! > output/remote-control.pid
+          curl --fail --silent http://127.0.0.1:8765/ -o /dev/null
+          curl --fail --location --silent --show-error \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+            -o /tmp/cloudflared
+          chmod +x /tmp/cloudflared
+          nohup /tmp/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8765 > output/cloudflared.log 2>&1 &
+          echo $! > output/cloudflared.pid
+          for i in $(seq 1 60); do
+            URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' output/cloudflared.log | head -1 || true)"
+            if [[ -n "$URL" ]]; then
+              echo "$URL" | tee output/remote-control-url.txt
+              break
+            fi
+            sleep 2
+          done
+          [[ -s output/remote-control-url.txt ]] || { tail -100 output/cloudflared.log; exit 1; }
+          echo "::notice title=Remote emulator ready::Open the trycloudflare URL from the job log and enter username control plus your repository secret password."
+          echo "Remote session active for up to 35 minutes. Do not share the URL or password."
+          for i in $(seq 1 2100); do sleep 1; done
+
+      - name: Upload remote session diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grandmobile-remote-session
+          path: output/
+          if-no-files-found: warn
+          retention-days: 1
