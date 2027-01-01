@@ -85,6 +85,10 @@ jobs:
           done
           [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]
           adb shell settings put system screen_off_timeout 1800000
+          # Start the emulator in landscape before launching the game.
+          adb shell settings put system accelerometer_rotation 0
+          adb shell settings put system user_rotation 1
+          adb shell wm size 1920x1080
           adb install -r output/GrandMobile.apk
           adb shell monkey -p com.grand.cr 1
           sleep 20
@@ -135,14 +139,37 @@ jobs:
 
           PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
           <title>Grand Mobile remote emulator</title>
-          <style>body{margin:0;background:#111;color:#eee;font:16px sans-serif;text-align:center}header{padding:10px}img{display:block;width:100%;max-height:82vh;object-fit:contain;touch-action:none}small{color:#aaa}</style>
-          <header>Grand Mobile — удалённый экран<br><small>Нажимай по изображению. Ускоренный режим: кадры сжаты и заранее подготовлены; частота зависит от эмулятора и сети.</small></header>
+          <style>
+          *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#111;color:#eee;font:14px sans-serif}
+          header{height:42px;padding:5px 8px;text-align:center;line-height:16px}
+          #s{display:block;width:100vw;height:calc(100dvh - 42px);object-fit:contain;touch-action:none;user-select:none;-webkit-user-drag:none}
+          small{color:#aaa}
+          </style>
+          <header>Grand Mobile — горизонтальный режим<br><small>Для лучшего обзора поверни телефон. Нажатия отправляются сразу при касании.</small></header>
           <img id=s alt="Экран эмулятора"><script>
           const im=document.getElementById('s');let busy=false;
           async function refresh(){if(busy)return;busy=true;try{const r=await fetch('/frame?'+Date.now(),{cache:'no-store'});if(r.ok){const b=await r.blob();const u=URL.createObjectURL(b);const old=im.src;im.src=u;if(old.startsWith('blob:'))URL.revokeObjectURL(old)}}catch(e){}finally{busy=false}}
-          im.addEventListener('pointerup',async e=>{const r=im.getBoundingClientRect();const x=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width));const y=Math.max(0,Math.min(1,(e.clientY-r.top)/r.height));await fetch('/tap',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({x,y})});refresh()});
+          function sendTap(e){
+            if(!im.naturalWidth||!im.naturalHeight)return;
+            const r=im.getBoundingClientRect(),scale=Math.min(r.width/im.naturalWidth,r.height/im.naturalHeight);
+            const w=im.naturalWidth*scale,h=im.naturalHeight*scale,left=r.left+(r.width-w)/2,top=r.top+(r.height-h)/2;
+            if(e.clientX<left||e.clientX>left+w||e.clientY<top||e.clientY>top+h)return;
+            const x=Math.max(0,Math.min(1,(e.clientX-left)/w)),y=Math.max(0,Math.min(1,(e.clientY-top)/h));
+            fetch('/tap',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({x,y}),keepalive:true}).catch(()=>{});
+          }
+          im.addEventListener('pointerdown',e=>{e.preventDefault();sendTap(e);});
           refresh();setInterval(refresh,100);
           </script>""".encode("utf-8")
+
+          # Cache logical display dimensions once instead of querying ADB on every tap.
+          import re
+          size_text = subprocess.check_output(ADB+["shell","wm","size"],text=True,timeout=5)
+          match = re.search(r"(?:Override size|Physical size):\\s*(\\d+)x(\\d+)",size_text)
+          if not match:
+              match = re.search(r"(\\d+)x(\\d+)",size_text)
+          if not match:
+              raise RuntimeError("Could not determine emulator display dimensions")
+          SCREEN_W, SCREEN_H = map(int, match.groups())
 
           class Handler(BaseHTTPRequestHandler):
               def log_message(self, *args): pass
@@ -183,12 +210,7 @@ jobs:
                       if n>2048: raise ValueError("request too large")
                       d=json.loads(self.rfile.read(n))
                       x=max(0,min(1,float(d["x"]))); y=max(0,min(1,float(d["y"])))
-                      size=subprocess.check_output(ADB+["shell","wm","size"],text=True,timeout=5)
-                      import re
-                      m=re.search(r"(\d+)x(\d+)",size)
-                      if not m: raise ValueError("screen size unavailable")
-                      w,h=map(int,m.groups())
-                      subprocess.run(ADB+["shell","input","tap",str(round(x*w)),str(round(y*h))],check=True,timeout=5)
+                      subprocess.run(ADB+["shell","input","tap",str(round(x*SCREEN_W)),str(round(y*SCREEN_H))],check=True,timeout=3)
                       self.send(200,b'{"ok":true}',"application/json")
                   except Exception:
                       self.send(400,b'{"ok":false}',"application/json")
