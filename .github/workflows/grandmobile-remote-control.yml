@@ -157,7 +157,25 @@ jobs:
           PY
           nohup env REMOTE_CONTROL_PASSWORD="$REMOTE_CONTROL_PASSWORD" python3 /tmp/remote_control.py > output/remote-control.log 2>&1 &
           echo $! > output/remote-control.pid
-          curl --fail --silent http://127.0.0.1:8765/ -o /dev/null
+          # Wait for Python to finish importing Pillow and bind the local HTTP port.
+          SERVER_READY=false
+          for i in $(seq 1 30); do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:8765/ -o /dev/null; then
+              SERVER_READY=true
+              break
+            fi
+            if ! kill -0 "$(cat output/remote-control.pid)" 2>/dev/null; then
+              echo "::error::Remote-control server exited during startup."
+              cat output/remote-control.log || true
+              exit 1
+            fi
+            sleep 1
+          done
+          if [[ "$SERVER_READY" != "true" ]]; then
+            echo "::error::Remote-control server did not become ready within 30 seconds."
+            cat output/remote-control.log || true
+            exit 1
+          fi
           curl --fail --location --silent --show-error \
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
             -o /tmp/cloudflared
