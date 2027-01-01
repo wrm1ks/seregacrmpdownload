@@ -104,7 +104,7 @@ jobs:
           fi
           python3 -m pip install --user --quiet pillow
           cat > /tmp/remote_control.py <<'PY'
-          import base64, hmac, json, os, subprocess
+          import base64, hmac, json, os, subprocess, threading, time
           from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
           from io import BytesIO
           from PIL import Image
@@ -112,16 +112,36 @@ jobs:
           PASSWORD = os.environ["REMOTE_CONTROL_PASSWORD"].encode()
           USER = b"control"
           ADB = ["adb", "-s", "emulator-5554"]
+          FRAME_LOCK = threading.Lock()
+          LATEST_FRAME = b""
+
+          def capture_loop():
+              global LATEST_FRAME
+              while True:
+                  started = time.monotonic()
+                  try:
+                      raw = subprocess.check_output(ADB+["exec-out", "screencap", "-p"], timeout=3)
+                      image = Image.open(BytesIO(raw)).convert("RGB")
+                      image.thumbnail((540, 960), Image.Resampling.BILINEAR)
+                      out = BytesIO()
+                      image.save(out, format="JPEG", quality=34, optimize=False)
+                      with FRAME_LOCK:
+                          LATEST_FRAME = out.getvalue()
+                  except Exception:
+                      pass
+                  time.sleep(max(0.01, 0.10 - (time.monotonic() - started)))
+
+          threading.Thread(target=capture_loop, daemon=True).start()
 
           PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
           <title>Grand Mobile remote emulator</title>
           <style>body{margin:0;background:#111;color:#eee;font:16px sans-serif;text-align:center}header{padding:10px}img{display:block;width:100%;max-height:82vh;object-fit:contain;touch-action:none}small{color:#aaa}</style>
-          <header>Grand Mobile — удалённый экран<br><small>Нажимай по изображению. Целевой интервал обновления 50 мс (до 20 запросов/с; фактическая частота зависит от скорости эмулятора и сети).</small></header>
+          <header>Grand Mobile — удалённый экран<br><small>Нажимай по изображению. Ускоренный режим: кадры сжаты и заранее подготовлены; частота зависит от эмулятора и сети.</small></header>
           <img id=s alt="Экран эмулятора"><script>
           const im=document.getElementById('s');let busy=false;
           async function refresh(){if(busy)return;busy=true;try{const r=await fetch('/frame?'+Date.now(),{cache:'no-store'});if(r.ok){const b=await r.blob();const u=URL.createObjectURL(b);const old=im.src;im.src=u;if(old.startsWith('blob:'))URL.revokeObjectURL(old)}}catch(e){}finally{busy=false}}
           im.addEventListener('pointerup',async e=>{const r=im.getBoundingClientRect();const x=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width));const y=Math.max(0,Math.min(1,(e.clientY-r.top)/r.height));await fetch('/tap',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({x,y})});refresh()});
-          refresh();setInterval(refresh,50);
+          refresh();setInterval(refresh,100);
           </script>""".encode("utf-8")
 
           class Handler(BaseHTTPRequestHandler):
@@ -147,14 +167,12 @@ jobs:
                   if self.path.split("?")[0]=="/":
                       self.send(200,PAGE,"text/html; charset=utf-8"); return
                   if self.path.split("?")[0]=="/frame":
-                      try:
-                          raw=subprocess.check_output(ADB+["exec-out","screencap","-p"],timeout=8)
-                          im=Image.open(BytesIO(raw)).convert("RGB")
-                          im.thumbnail((720,1280))
-                          out=BytesIO(); im.save(out,format="JPEG",quality=42,optimize=True)
-                          self.send(200,out.getvalue(),"image/jpeg")
-                      except Exception:
-                          self.send(503,b"screen unavailable","text/plain")
+                      with FRAME_LOCK:
+                          frame = LATEST_FRAME
+                      if frame:
+                          self.send(200,frame,"image/jpeg")
+                      else:
+                          self.send(503,b"screen warming up","text/plain")
                       return
                   self.send(404,b"not found","text/plain")
               def do_POST(self):
