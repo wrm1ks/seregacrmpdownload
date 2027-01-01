@@ -92,7 +92,7 @@ jobs:
           USER = b"control"
           ADB = ["adb", "-s", "emulator-5554"]
 
-          PAGE = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+          PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
           <title>Grand Mobile remote emulator</title>
           <style>body{margin:0;background:#111;color:#eee;font:16px sans-serif;text-align:center}header{padding:10px}img{display:block;width:100%;max-height:82vh;object-fit:contain;touch-action:none}small{color:#aaa}</style>
           <header>Grand Mobile — удалённый экран<br><small>Нажимай по изображению. Обновление примерно раз в секунду.</small></header>
@@ -101,7 +101,7 @@ jobs:
           async function refresh(){if(busy)return;busy=true;try{const r=await fetch('/frame?'+Date.now(),{cache:'no-store'});if(r.ok){const b=await r.blob();const u=URL.createObjectURL(b);const old=im.src;im.src=u;if(old.startsWith('blob:'))URL.revokeObjectURL(old)}}catch(e){}finally{busy=false}}
           im.addEventListener('pointerup',async e=>{const r=im.getBoundingClientRect();const x=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width));const y=Math.max(0,Math.min(1,(e.clientY-r.top)/r.height));await fetch('/tap',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({x,y})});setTimeout(refresh,350)});
           refresh();setInterval(refresh,1100);
-          </script>"""
+          </script>""".encode("utf-8")
 
           class Handler(BaseHTTPRequestHandler):
               def log_message(self, *args): pass
