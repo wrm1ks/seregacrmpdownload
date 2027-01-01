@@ -164,9 +164,9 @@ jobs:
           # Cache logical display dimensions once instead of querying ADB on every tap.
           import re
           size_text = subprocess.check_output(ADB+["shell","wm","size"],text=True,timeout=5)
-          match = re.search(r"(?:Override size|Physical size):\\s*(\\d+)x(\\d+)",size_text)
+          match = re.search(r"(?:Override size|Physical size):\s*(\d+)x(\d+)",size_text)
           if not match:
-              match = re.search(r"(\\d+)x(\\d+)",size_text)
+              match = re.search(r"(\d+)x(\d+)",size_text)
           if not match:
               raise RuntimeError("Could not determine emulator display dimensions")
           SCREEN_W, SCREEN_H = map(int, match.groups())
