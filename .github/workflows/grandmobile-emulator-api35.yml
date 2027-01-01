@@ -71,14 +71,12 @@ jobs:
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | avdmanager create avd -f -n grandmobile-api35 -k "system-images;android-35;google_apis;x86_64" -d pixel_2
-          "$ANDROID_HOME/emulator/mksdcard" 8G "$ANDROID_AVD_HOME/grandmobile-api35.avd/sdcard.img"
-          sed -i '/^disk\.dataPartition\.size=/d; /^sdcard\.size=/d' "$ANDROID_AVD_HOME/grandmobile-api35.avd/config.ini"
+          sed -i '/^disk\.dataPartition\.size=/d; /^hw\.ramSize=/d; /^sdcard\.size=/d' "$ANDROID_AVD_HOME/grandmobile-api35.avd/config.ini"
           {
-            echo "disk.dataPartition.size=16G"
-            echo "sdcard.size=8G"
+            echo "hw.ramSize=8192"
+            echo "disk.dataPartition.size=12G"
           } >> "$ANDROID_AVD_HOME/grandmobile-api35.avd/config.ini"
-          ls -lh "$ANDROID_AVD_HOME/grandmobile-api35.avd/sdcard.img"
-          grep -E "^(disk.dataPartition.size|sdcard.size)=" "$ANDROID_AVD_HOME/grandmobile-api35.avd/config.ini" || true
+          grep -E "^(hw.ramSize|disk.dataPartition.size)=" "$ANDROID_AVD_HOME/grandmobile-api35.avd/config.ini" || true
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" | tee output/avd-location.txt
           avdmanager list avd | tee output/avd-list.txt
           test -f "$ANDROID_AVD_HOME/grandmobile-api35.ini"
