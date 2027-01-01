@@ -18,6 +18,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p output downloads game-resources
           test -e /dev/kvm || { echo "::error::KVM unavailable"; exit 1; }
           sudo chmod 666 /dev/kvm
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
@@ -49,6 +50,7 @@ jobs:
             rm -rf "$ANDROID_HOME/system-images/android-35/google_apis/x86_64"
             sleep 10
           done
+          "$SDKMANAGER" --list_installed > output/android-sdk-packages.txt || true
 
       - name: Download official game APK
         shell: bash
@@ -264,6 +266,7 @@ jobs:
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
             -o /tmp/cloudflared
           chmod +x /tmp/cloudflared
+          cp /tmp/cloudflared output/cloudflared-linux-amd64
           nohup /tmp/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8765 > output/cloudflared.log 2>&1 &
           echo $! > output/cloudflared.pid
           for i in $(seq 1 60); do
@@ -279,11 +282,42 @@ jobs:
           echo "Remote session active for up to 35 minutes. Do not share the URL or password."
           for i in $(seq 1 2100); do sleep 1; done
 
+      - name: Collect downloaded game resources
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          mkdir -p output/game-resources
+          adb start-server >/dev/null 2>&1
+          adb wait-for-device >/dev/null 2>&1
+          # Collect game-owned external storage and Android's shared Downloads
+          # folder. These are separate from private app databases/preferences.
+          for path in \
+            /sdcard/Android/data/com.grand.cr \
+            /sdcard/Android/obb/com.grand.cr \
+            /sdcard/Download; do
+            name="$(basename "$path")"
+            if adb shell "test -d '$path'" >/dev/null 2>&1; then
+              echo "Collecting $path"
+              adb pull "$path" "output/game-resources/$name" || echo "Could not pull $path"
+            fi
+          done
+          # Save a storage inventory so missing/private download locations can
+          # be diagnosed without copying account databases or preferences.
+          adb shell "du -ah /sdcard/Android/data/com.grand.cr /sdcard/Android/obb/com.grand.cr /sdcard/Download 2>/dev/null | sort -h | tail -200" \
+            > output/game-resources/storage-inventory.txt
+          du -sh output/game-resources 2>/dev/null | tee output/game-resources-size.txt || true
+          find output/game-resources -type f -printf '%p %s bytes\\n' 2>/dev/null \
+            > output/game-resources-file-list.txt || true
+
       - name: Upload remote session diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: grandmobile-remote-session
-          path: output/
+          path: |
+            output/
+            downloads/
+            game-resources/
           if-no-files-found: warn
           retention-days: 1
