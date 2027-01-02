@@ -61,7 +61,7 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME" output
           echo "no" | avdmanager create avd -f -n grandmobile-remote -k "system-images;android-35;google_apis_playstore;x86_64" -d pixel_2
           {
-            echo "hw.ramSize=10240"
+            echo "hw.ramSize=13312"
             echo "vm.heapSize=512"
             echo "hw.cpu.ncore=4"
             echo "disk.dataPartition.size=16G"
