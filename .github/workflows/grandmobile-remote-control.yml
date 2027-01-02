@@ -65,14 +65,16 @@ jobs:
         shell: bash
         env:
           ANDROID_STATE_ENCRYPTION_KEY: ${{ secrets.ANDROID_STATE_ENCRYPTION_KEY }}
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME" output
-          echo "no" | avdmanager create avd -f -n grandmobile-remote -k "system-images;android-35;google_apis_playstore;x86_64" -d pixel_2
+          timeout 120s bash -o pipefail -c 'echo "no" | avdmanager create avd -f -n grandmobile-remote -k "system-images;android-35;google_apis_playstore;x86_64" -d pixel_2'
           {
-            echo "hw.ramSize=13312"
+            # Standard GitHub-hosted runners do not have 13 GiB of RAM available.
+          # Keep the AVD within the runner memory budget to avoid boot stalls/OOM.
+          echo "hw.ramSize=4096"
             echo "vm.heapSize=512"
             echo "hw.cpu.ncore=4"
             echo "disk.dataPartition.size=16G"
@@ -94,12 +96,12 @@ jobs:
           nohup emulator -avd grandmobile-remote -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -camera-back none -accel on > output/emulator.log 2>&1 &
           echo $! > output/emulator.pid
-          adb start-server
+          timeout 30s adb start-server
           BOOT_OK=false
-          for i in $(seq 1 120); do
-            DEVICE_STATE="$(adb devices | awk '$1 == "emulator-5554" {print $2; exit}')"
+          for i in $(seq 1 180); do
+            DEVICE_STATE="$(timeout 15s adb devices 2>/dev/null | awk '$1 == "emulator-5554" {print $2; exit}' || true)"
             if [[ "$DEVICE_STATE" == "device" ]]; then
-              BOOT="$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+              BOOT="$(timeout 15s adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
               if [[ "$BOOT" == "1" ]]; then BOOT_OK=true; break; fi
             fi
             if ! kill -0 "$(cat output/emulator.pid)" 2>/dev/null; then
@@ -109,7 +111,7 @@ jobs:
             sleep 3
           done
           if [[ "$BOOT_OK" != "true" ]]; then
-            echo "::error::Android emulator did not become ready within 6 minutes."
+            echo "::error::Android emulator did not become ready within 9 minutes."
             echo "=== adb devices -l ==="
             adb devices -l || true
             echo "=== emulator process ==="
@@ -118,7 +120,7 @@ jobs:
             tail -250 output/emulator.log || true
             exit 1
           fi
-          adb -s emulator-5554 shell getprop sys.boot_completed | grep -qx '1'
+          timeout 15s adb -s emulator-5554 shell getprop sys.boot_completed | grep -qx '1'
           adb shell settings put system screen_off_timeout 1800000
           # Start the emulator in landscape before launching the game.
           adb shell settings put system accelerometer_rotation 0
