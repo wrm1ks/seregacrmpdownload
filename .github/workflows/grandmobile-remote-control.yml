@@ -190,7 +190,7 @@ jobs:
                       image = Image.open(BytesIO(raw)).convert("RGB")
                       image.thumbnail((1280, 720), Image.Resampling.BILINEAR)
                       out = BytesIO()
-                      image.save(out, format="JPEG", quality=48, optimize=False)
+                      image.save(out, format="JPEG", quality=45, optimize=False)
                       with FRAME_LOCK:
                           LATEST_FRAME = out.getvalue()
                           FRAME_VERSION += 1
@@ -228,10 +228,19 @@ jobs:
           <style>
           *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080a0e;color:#eee;font:14px system-ui}
           #bar{height:34px;padding:7px 10px;display:flex;justify-content:space-between;color:#cbd5e1;background:#111827}
-          #status{color:#86efac}#screen{width:100vw;height:calc(100dvh - 34px);display:block;touch-action:none;object-fit:contain}
+          #status{color:#86efac}
+          #screen{width:100vw;height:calc(100dvh - 82px);display:block;touch-action:none;object-fit:contain}
+          #nav{height:48px;position:fixed;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:space-evenly;background:#111827;border-top:1px solid #334155;z-index:5}
+          #nav button{width:64px;height:40px;border:0;border-radius:12px;background:#1f2937;color:#e5e7eb;font:600 20px system-ui;touch-action:manipulation}
+          #nav button:active{background:#475569}
           </style>
           <div id=bar><span>Grand Mobile · потоковое управление</span><span id=status>Подключение…</span></div>
           <canvas id=screen></canvas>
+          <nav id=nav aria-label="Системная навигация">
+            <button type=button aria-label="Назад" onclick="systemKey('BACK')">‹</button>
+            <button type=button aria-label="Домой" onclick="systemKey('HOME')">●</button>
+            <button type=button aria-label="Последние приложения" onclick="systemKey('APP_SWITCH')">▢</button>
+          </nav>
           <script>
           const token="__SESSION_TOKEN__", canvas=document.getElementById('screen'),ctx=canvas.getContext('2d',{alpha:false}),status=document.getElementById('status');
           let ws,bitmap=null,active=false,lastMove=0;
@@ -247,6 +256,9 @@ jobs:
                 ctx.drawImage(next,0,0,canvas.width,canvas.height);if(bitmap)bitmap.close();bitmap=next;
               }catch{}
             };
+          }
+          function systemKey(key){
+            if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'key',key}));
           }
           function send(type,e){
             if(!ws||ws.readyState!==WebSocket.OPEN||!canvas.width||!canvas.height)return;
@@ -298,6 +310,16 @@ jobs:
                       if msg.type != web.WSMsgType.TEXT: continue
                       try:
                           d=json.loads(msg.data); kind=d.get("type")
+                          if kind == "key":
+                              key = d.get("key")
+                              keycodes = {"BACK":"4", "HOME":"3", "APP_SWITCH":"187"}
+                              if key not in keycodes: continue
+                              await asyncio.to_thread(
+                                  subprocess.run, ADB+["shell","input","keyevent",keycodes[key]],
+                                  check=True, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=2
+                              )
+                              continue
                           if kind not in ("down","move","up","cancel"): continue
                           if kind == "cancel":
                               continue
