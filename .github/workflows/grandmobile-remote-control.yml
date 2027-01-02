@@ -90,17 +90,35 @@ jobs:
           else
             echo "No previous Android state cache found; starting with a clean device."
           fi
-          nohup emulator -avd grandmobile-remote -no-window -no-audio -no-boot-anim -no-snapshot \
+          # Pin the emulator to the serial used by the remote-control server.
+          nohup emulator -avd grandmobile-remote -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -camera-back none -accel on > output/emulator.log 2>&1 &
           echo $! > output/emulator.pid
           adb start-server
-          adb wait-for-device
-          for i in $(seq 1 90); do
-            BOOT="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-            [[ "$BOOT" == "1" ]] && break
+          BOOT_OK=false
+          for i in $(seq 1 120); do
+            DEVICE_STATE="$(adb devices | awk '$1 == "emulator-5554" {print $2; exit}')"
+            if [[ "$DEVICE_STATE" == "device" ]]; then
+              BOOT="$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+              if [[ "$BOOT" == "1" ]]; then BOOT_OK=true; break; fi
+            fi
+            if ! kill -0 "$(cat output/emulator.pid)" 2>/dev/null; then
+              echo "::error::Android emulator process exited before boot completed."
+              break
+            fi
             sleep 3
           done
-          [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]
+          if [[ "$BOOT_OK" != "true" ]]; then
+            echo "::error::Android emulator did not become ready within 6 minutes."
+            echo "=== adb devices -l ==="
+            adb devices -l || true
+            echo "=== emulator process ==="
+            ps aux | grep -E '[e]mulator|[q]emu' || true
+            echo "=== emulator.log (last 250 lines) ==="
+            tail -250 output/emulator.log || true
+            exit 1
+          fi
+          adb -s emulator-5554 shell getprop sys.boot_completed | grep -qx '1'
           adb shell settings put system screen_off_timeout 1800000
           # Start the emulator in landscape before launching the game.
           adb shell settings put system accelerometer_rotation 0
@@ -365,14 +383,28 @@ jobs:
           set +e
           mkdir -p output/game-resources
           adb start-server >/dev/null 2>&1
-          adb wait-for-device >/dev/null 2>&1
+          # Never let post-failure diagnostics hang for hours on an absent AVD.
+          DEVICE_READY=false
+          for i in $(seq 1 30); do
+            DEVICE_STATE="$(adb devices | awk '$1 == "emulator-5554" {print $2; exit}')"
+            if [[ "$DEVICE_STATE" == "device" ]]; then
+              BOOT="$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+              if [[ "$BOOT" == "1" ]]; then DEVICE_READY=true; break; fi
+            fi
+            sleep 2
+          done
+          if [[ "$DEVICE_READY" != "true" ]]; then
+            echo "Android emulator unavailable; skipping game-resource collection." | tee output/game-resources/collection-summary.txt
+            adb devices -l > output/game-resources/adb-devices.txt 2>&1 || true
+            tail -250 output/emulator.log > output/game-resources/emulator-log-tail.txt 2>&1 || true
+            exit 0
+          fi
           # The Android emulator is our own disposable test device. Restart
           # adbd as root so scoped-storage permissions do not block access to
           # the game's external OBB/data resource directories.
-          adb root > output/game-resources/adb-root.txt 2>&1
+          adb -s emulator-5554 root > output/game-resources/adb-root.txt 2>&1
           for i in $(seq 1 20); do
-            adb wait-for-device >/dev/null 2>&1
-            ID="$(adb shell id 2>/dev/null | tr -d '\r' || true)"
+            ID="$(adb -s emulator-5554 shell id 2>/dev/null | tr -d '\r' || true)"
             [[ "$ID" == *"uid=0"* ]] && break
             sleep 1
           done
