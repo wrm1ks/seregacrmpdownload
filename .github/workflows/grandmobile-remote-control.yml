@@ -110,13 +110,32 @@ jobs:
           adb shell pm path com.google.android.gms | tee output/google-play-services-check.txt
           grep -q "package:" output/google-play-store-check.txt
           grep -q "package:" output/google-play-services-check.txt
-          # Open the genuine Play Store. Sign in and install Grand Mobile manually
-          # through the store; account credentials are never placed in workflow secrets.
-          adb shell monkey -p com.android.vending 1
-          sleep 20
+          # Install Grand Mobile from the user-provided direct APK URL only when absent.
+          # Validate the APK archive and exact Android package name before installation.
+          GAME_PACKAGE="com.grand.cr"
+          APK_URL="https://grand-mobile.servers4.pro/android/GrandMobile.apk"
+          if adb shell pm path "$GAME_PACKAGE" >/dev/null 2>&1; then
+            echo "Grand Mobile is already installed; skipping APK download and reinstall." | tee output/game-install.txt
+          else
+            echo "Grand Mobile is not installed; downloading the configured APK."
+            curl --fail --location --retry 3 --connect-timeout 20 --max-time 900 \
+              "$APK_URL" -o /tmp/GrandMobile.apk
+            test -s /tmp/GrandMobile.apk
+            unzip -tq /tmp/GrandMobile.apk
+            AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt -print | sort -V | tail -1)"
+            test -n "$AAPT"
+            "$AAPT" dump badging /tmp/GrandMobile.apk > output/apk-metadata.txt
+            grep -Fq "package: name='$GAME_PACKAGE'" output/apk-metadata.txt || {
+              echo "::error::Downloaded APK package name does not match $GAME_PACKAGE."
+              exit 1
+            }
+            adb install /tmp/GrandMobile.apk | tee output/game-install.txt
+          fi
+          adb shell monkey -p "$GAME_PACKAGE" 1
+          sleep 25
           adb exec-out screencap -p > output/initial-screen.png
           adb shell wm size | tee output/display-size.txt
-          adb shell dumpsys package com.grand.cr > output/package-info.txt
+          adb shell dumpsys package "$GAME_PACKAGE" > output/package-info.txt
 
       - name: Start password-protected remote screen and touch control
         shell: bash
