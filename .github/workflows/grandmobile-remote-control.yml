@@ -340,7 +340,21 @@ jobs:
             sleep 2
           done
           [[ -s output/remote-control-url.txt ]] || { tail -100 output/cloudflared.log; exit 1; }
-          echo "::notice title=Remote emulator ready::Open the trycloudflare URL from the job log and enter username control plus your repository secret password."
+          REMOTE_URL="$(cat output/remote-control-url.txt)"
+          {
+            echo "## Grand Mobile — удалённый доступ"
+            echo
+            echo "**Ссылка:** $REMOTE_URL"
+            echo
+            echo "**Логин:** `control`"
+            echo
+            echo "**Пароль:** секрет репозитория `REMOTE_CONTROL_PASSWORD` (в этом отчёте не показывается)."
+            echo
+            echo "Ссылка действует только пока работает этот раннер. После нового запуска адрес может измениться."
+            echo
+            echo "Сессия рассчитана максимум на 5 ч 50 мин; полный лимит задания — 6 часов."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Remote emulator ready::Remote access URL and login are available in the job summary. The password remains secret."
           echo "Remote session active for up to 5h50m (the full job has a 6-hour hard limit). Do not share the URL or password."
           for i in $(seq 1 21000); do sleep 1; done
 
