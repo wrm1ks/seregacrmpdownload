@@ -52,8 +52,19 @@ jobs:
           done
           "$SDKMANAGER" --list_installed > output/android-sdk-packages.txt || true
 
+
+      - name: Restore encrypted Android user state cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/grandmobile-android-state.enc
+          key: grandmobile-android-state-v1-${{ github.run_id }}
+          restore-keys: |
+            grandmobile-android-state-v1-
+
       - name: Boot emulator and launch game
         shell: bash
+        env:
+          ANDROID_STATE_ENCRYPTION_KEY: ${{ secrets.ANDROID_STATE_ENCRYPTION_KEY }}
         timeout-minutes: 15
         run: |
           set -euo pipefail
@@ -66,6 +77,19 @@ jobs:
             echo "hw.cpu.ncore=4"
             echo "disk.dataPartition.size=16G"
           } >> "$ANDROID_AVD_HOME/grandmobile-remote.avd/config.ini"
+          # Restore only the encrypted Android userdata image; never store raw Google session data.
+          if [[ -s /tmp/grandmobile-android-state.enc ]]; then
+            if [[ -z "${ANDROID_STATE_ENCRYPTION_KEY:-}" ]]; then
+              echo "::error::Encrypted Android state exists, but ANDROID_STATE_ENCRYPTION_KEY is missing."
+              exit 1
+            fi
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+              -pass env:ANDROID_STATE_ENCRYPTION_KEY \
+              -in /tmp/grandmobile-android-state.enc | gzip -dc | tar --sparse -xf - -C "$ANDROID_AVD_HOME/grandmobile-remote.avd"
+            echo "Restored encrypted Android user state."
+          else
+            echo "No previous Android state cache found; starting with a clean device."
+          fi
           nohup emulator -avd grandmobile-remote -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -camera-back none -accel on > output/emulator.log 2>&1 &
           echo $! > output/emulator.pid
@@ -329,6 +353,46 @@ jobs:
           du -ah output/game-resources 2>/dev/null | sort -h | tail -100 \
             > output/game-resources/host-inventory.txt
           du -sh output/game-resources 2>/dev/null | tee output/game-resources-size.txt || true
+
+      - name: Encrypt Android user state for persistence
+        id: encrypt_state
+        if: always()
+        shell: bash
+        env:
+          ANDROID_STATE_ENCRYPTION_KEY: ${{ secrets.ANDROID_STATE_ENCRYPTION_KEY }}
+        run: |
+          set -euo pipefail
+          echo "saved=false" >> "$GITHUB_OUTPUT"
+          if [[ -z "${ANDROID_STATE_ENCRYPTION_KEY:-}" ]]; then
+            echo "::warning::ANDROID_STATE_ENCRYPTION_KEY is not configured; Android state will not be persisted."
+            exit 0
+          fi
+          AVD_DIR="$HOME/.android/avd/grandmobile-remote.avd"
+          if [[ ! -s "$AVD_DIR/userdata-qemu.img" ]]; then
+            echo "::warning::Android userdata image not found; nothing to persist."
+            exit 0
+          fi
+          adb emu kill >/dev/null 2>&1 || true
+          for i in $(seq 1 30); do
+            pgrep -f '[e]mulator.*grandmobile-remote' >/dev/null || break
+            sleep 1
+          done
+          mkdir -p /tmp
+          tar --sparse -C "$AVD_DIR" -cf - userdata-qemu.img \
+            | gzip -1 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 \
+                -salt -pass env:ANDROID_STATE_ENCRYPTION_KEY \
+                -out /tmp/grandmobile-android-state.enc
+          test -s /tmp/grandmobile-android-state.enc
+          echo "saved=true" >> "$GITHUB_OUTPUT"
+          echo "Encrypted Android userdata image prepared for cache."
+
+      - name: Save encrypted Android user state cache
+        if: always() && steps.encrypt_state.outputs.saved == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/grandmobile-android-state.enc
+          key: grandmobile-android-state-v1-${{ github.run_id }}
 
       - name: Upload remote session diagnostics
         if: always()
