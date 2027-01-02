@@ -279,7 +279,7 @@ jobs:
           done
           [[ -s output/remote-control-url.txt ]] || { tail -100 output/cloudflared.log; exit 1; }
           echo "::notice title=Remote emulator ready::Open the trycloudflare URL from the job log and enter username control plus your repository secret password."
-          echo "Remote session active for up to 35 minutes. Do not share the URL or password."
+          echo "Remote session active for up to 25 minutes. Do not share the URL or password."
           for i in $(seq 1 1500); do sleep 1; done
 
       - name: Collect downloaded game resources
@@ -309,8 +309,14 @@ jobs:
               # state; retain downloaded game asset files.
               adb exec-out sh -c "cd '$src' && tar --exclude='./shared_prefs' --exclude='./databases' --exclude='./cache' --exclude='./files/gta_sa.set' -cf - ." > "$dst.tar"
               if [[ -s "$dst.tar" ]]; then
+                # Preserve a per-file inventory and SHA-256 manifest without
+                # extracting multi-gigabyte game data onto the runner.
                 tar -tf "$dst.tar" > "$dst-file-list.txt" 2>&1
+                tar -tvf "$dst.tar" > "$dst-detailed-list.txt" 2>&1
+                sha256sum "$dst.tar" > "$dst-archive-sha256.txt"
+                adb exec-out sh -c "cd '$src' && find . -type f -exec sha256sum '{}' \\;" > "$dst-file-sha256.txt" 2>&1
                 echo "Archive bytes: $(stat -c %s "$dst.tar")" >> output/game-resources/collection-summary.txt
+                echo "File count: $(wc -l < "$dst-file-list.txt")" >> output/game-resources/collection-summary.txt
               else
                 echo "Empty or inaccessible: $src" >> output/game-resources/collection-summary.txt
                 rm -f "$dst.tar"
