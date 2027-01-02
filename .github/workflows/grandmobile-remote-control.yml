@@ -74,7 +74,7 @@ jobs:
           {
             # Standard GitHub-hosted runners do not have 13 GiB of RAM available.
           # Keep the AVD within the runner memory budget to avoid boot stalls/OOM.
-          echo "hw.ramSize=4096"
+          echo "hw.ramSize=10240"
             echo "vm.heapSize=512"
             echo "hw.cpu.ncore=4"
             echo "disk.dataPartition.size=16G"
