@@ -190,7 +190,7 @@ jobs:
                       image = Image.open(BytesIO(raw)).convert("RGB")
                       image.thumbnail((1280, 720), Image.Resampling.BILINEAR)
                       out = BytesIO()
-                      image.save(out, format="JPEG", quality=45, optimize=False)
+                      image.save(out, format="JPEG", quality=48, optimize=False)
                       with FRAME_LOCK:
                           LATEST_FRAME = out.getvalue()
                           FRAME_VERSION += 1
