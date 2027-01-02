@@ -182,6 +182,29 @@ jobs:
 
           threading.Thread(target=capture_loop, daemon=True).start()
 
+          def game_watchdog():
+              # Keep the game process available if Android closes it unexpectedly.
+              # The watchdog does not automate gameplay or interact with the game server.
+              while True:
+                  try:
+                      result = subprocess.run(
+                          ADB + ["shell", "pidof", "com.grand.cr"],
+                          capture_output=True, text=True, timeout=8
+                      )
+                      if result.returncode != 0 or not result.stdout.strip():
+                          subprocess.run(
+                              ADB + ["shell", "monkey", "-p", "com.grand.cr", "1"],
+                              check=False, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=20
+                          )
+                          time.sleep(20)
+                      else:
+                          time.sleep(12)
+                  except Exception:
+                      time.sleep(12)
+
+          threading.Thread(target=game_watchdog, daemon=True).start()
+
           PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
           <title>Grand Mobile — Remote</title>
           <style>
